@@ -301,6 +301,7 @@ def replace_document_bundle(
     variants: Iterable[Mapping[str, Any]],
     specs: Iterable[Mapping[str, Any]],
     pins: Iterable[Mapping[str, Any]],
+    apply_manual_errata: bool = False,
 ) -> Dict[str, int]:
     """在单连接单事务内原子级联替换整份文档的四层数据，任意步骤失败自动回滚。"""
     init_db(db_path)
@@ -324,11 +325,12 @@ def replace_document_bundle(
         _upsert_document_conn(conn, doc_data)
         n_var = _upsert_part_variants_conn(conn, variant_list)
         n_spec = _insert_spec_parameters_conn(conn, spec_list)
-        apply_reviewed_specs(conn, doc_id, doc_data["doc_sha256"])
-        n_spec = conn.execute("SELECT COUNT(*) FROM spec_parameters WHERE doc_id=?", (doc_id,)).fetchone()[0]
-        _upsert_pin_definitions_conn(conn, pin_list)
-        apply_reviewed_pins(conn, doc_id, doc_data["doc_sha256"])
-        n_pin = conn.execute("SELECT COUNT(*) FROM pin_definitions WHERE doc_id=?", (doc_id,)).fetchone()[0]
+        n_pin = _upsert_pin_definitions_conn(conn, pin_list)
+        if apply_manual_errata:
+            apply_reviewed_specs(conn, doc_id, doc_data["doc_sha256"])
+            n_spec = conn.execute("SELECT COUNT(*) FROM spec_parameters WHERE doc_id=?", (doc_id,)).fetchone()[0]
+            apply_reviewed_pins(conn, doc_id, doc_data["doc_sha256"])
+            n_pin = conn.execute("SELECT COUNT(*) FROM pin_definitions WHERE doc_id=?", (doc_id,)).fetchone()[0]
         conn.commit()
     return {"variants": n_var, "specs": n_spec, "pins": n_pin}
 

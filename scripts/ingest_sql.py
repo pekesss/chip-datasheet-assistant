@@ -15,7 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from openai import OpenAI  # noqa: E402
 
-from src.config import DATASHEETS_DIR, LLM_API_KEY, LLM_BASE_URL, SQLITE_DB_PATH  # noqa: E402
+from src.config import DATASHEETS_DIR, LLM_API_KEY, LLM_BASE_URL, SQLITE_DB_PATH, create_openai_client  # noqa: E402
 from src.db import replace_document_bundle  # noqa: E402
 from src.extractor import (  # noqa: E402
     extract_document_and_variants,
@@ -51,7 +51,12 @@ def _collect_ordering_context(pdf_path: Path, logical_tables) -> str:
     return "\n\n".join(parts)
 
 
-def ingest_single_pdf(client: OpenAI, pdf_path: Path, db_path: Path) -> None:
+def ingest_single_pdf(
+    client: OpenAI,
+    pdf_path: Path,
+    db_path: Path,
+    apply_manual_errata: bool = False,
+) -> None:
     t0 = time.perf_counter()
     doc_id = pdf_path.stem
     print(f"\n>>> 开始处理 {pdf_path.name} ...", flush=True)
@@ -138,6 +143,7 @@ def ingest_single_pdf(client: OpenAI, pdf_path: Path, db_path: Path) -> None:
         variants=[v.model_dump() for v in variants],
         specs=[s.model_dump() for s in all_specs],
         pins=[p.model_dump() for p in all_pins],
+        apply_manual_errata=apply_manual_errata,
     )
     n_var = counts["variants"]
     n_spec = counts["specs"]
@@ -156,6 +162,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="将纳芯微 Datasheet PDF 结构化抽取入库四层 SQLite")
     parser.add_argument("--files", nargs="*", help="指定文件名列表（位于 data/datasheets/）")
     parser.add_argument("--all", action="store_true", help="处理 data/datasheets/ 下全部 PDF")
+    parser.add_argument("--db", type=Path, default=SQLITE_DB_PATH, help="目标 SQLite 数据库路径")
+    parser.add_argument(
+        "--with-manual-errata",
+        action="store_true",
+        help="叠加人工复核勘误表（仅用于生产/演示，消融评测禁止开启）",
+    )
     args = parser.parse_args()
 
     if not LLM_API_KEY or LLM_API_KEY.startswith("your_"):
@@ -175,11 +187,11 @@ def main() -> int:
             print(f"ERROR: 未找到 PDF: {p}")
             return 1
 
-    client = OpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL, timeout=150.0, max_retries=2)
+    client = create_openai_client(LLM_API_KEY, base_url=LLM_BASE_URL, timeout=150.0, max_retries=2)
     for pdf_path in targets:
-        ingest_single_pdf(client, pdf_path, SQLITE_DB_PATH)
+        ingest_single_pdf(client, pdf_path, args.db, apply_manual_errata=args.with_manual_errata)
 
-    print(f"\n数据库已更新: {SQLITE_DB_PATH}")
+    print(f"\n数据库已更新: {args.db} (apply_manual_errata={args.with_manual_errata})")
     return 0
 
 

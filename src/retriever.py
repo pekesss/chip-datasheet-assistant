@@ -190,11 +190,13 @@ def answer_v3(
     allowed_doc_ids: Optional[Sequence[str]] = None,
     on_stage: Optional[Callable[[str], None]] = None,
     on_text: Optional[Callable[[str], None]] = None,
+    enable_rule_shortcuts: bool = True,
 ) -> Dict[str, Any]:
     """V3 神经符号端到端问答：约束抽取 -> Pint SI -> RBAC 权限过滤 -> 只读 SQL + 安全卡片 -> V2 正文补充 -> 后置核验器。"""
     t0 = time.perf_counter()
     total_pt = total_ct = total_emb = 0
     rerank_used = False
+    dense_fallback = False
 
     if on_stage:
         on_stage("解析型号与工况")
@@ -231,6 +233,7 @@ def answer_v3(
                 "completion_tokens": total_ct,
                 "embedding_tokens": total_emb,
                 "rerank_used": False,
+                "dense_fallback": False,
                 "elapsed_sec": round(time.perf_counter() - t0, 3),
             }
         for key in ("variants", "specs", "pins", "screening_rows"):
@@ -282,6 +285,7 @@ def answer_v3(
         rag_chunks = ret["chunks"]
         total_emb += ret["embedding_tokens"]
         rerank_used = ret["rerank_used"]
+        dense_fallback = dense_fallback or bool(ret.get("dense_fallback"))
     elif 2 <= len(target_docs) <= 4:
         seen_ids = set()
         for did in target_docs:
@@ -295,6 +299,7 @@ def answer_v3(
             )
             total_emb += ret["embedding_tokens"]
             rerank_used = rerank_used or ret["rerank_used"]
+            dense_fallback = dense_fallback or bool(ret.get("dense_fallback"))
             for ch in ret["chunks"]:
                 cid = ch.get("id")
                 if cid and cid not in seen_ids:
@@ -312,6 +317,7 @@ def answer_v3(
         rag_chunks = ret["chunks"]
         total_emb += ret["embedding_tokens"]
         rerank_used = ret["rerank_used"]
+        dense_fallback = dense_fallback or bool(ret.get("dense_fallback"))
 
     if allowed_set is not None:
         rag_chunks = [
@@ -370,11 +376,19 @@ def answer_v3(
             "静态最大值、曲线估读和自行添加的裕量均不能作为工作电流保证上限。"
         )
     current_only = current_budget_only(query)
-    budget = exact_current_budget(query, db_path, target_docs) if current_only and plan.intent == "spec_lookup" else None
+    budget = (
+        exact_current_budget(query, db_path, target_docs)
+        if enable_rule_shortcuts and current_only and plan.intent == "spec_lookup"
+        else None
+    )
     no_power_ranking = current_only and not re.search(r"功耗|省电|能耗|效率|power|efficien", query, re.I)
     reliability = supply_reliability_query(query)
     missing = missing_operating_inputs(query) if reliability else []
-    checked_load = check_pin_load(query, db_path, target_docs) if reliability and not missing else None
+    checked_load = (
+        check_pin_load(query, db_path, target_docs)
+        if enable_rule_shortcuts and reliability and not missing
+        else None
+    )
     if reliability:
         system_prompt += "\n分别核对电源域的 IDD 与对应引脚的输出电流。二者不得互算裕量。缺少设计依据时说明资料不足。"
     if current_only:
@@ -486,6 +500,7 @@ def answer_v3(
         "completion_tokens": total_ct,
         "embedding_tokens": total_emb,
         "rerank_used": rerank_used,
+        "dense_fallback": dense_fallback,
         "elapsed_sec": round(time.perf_counter() - t0, 3),
     }
 

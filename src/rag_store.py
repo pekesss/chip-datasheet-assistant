@@ -632,20 +632,34 @@ def retrieve_v2(
     col = _get_chroma_collection(chroma_dir, V2_COLLECTION_NAME)
     total_cnt = col.count()
     if total_cnt == 0 or allowed_doc_ids == []:
-        return {"chunks": [], "embedding_tokens": 0, "rerank_used": False, "elapsed_sec": 0.0}
+        return {
+            "chunks": [],
+            "embedding_tokens": 0,
+            "rerank_used": False,
+            "dense_fallback": False,
+            "elapsed_sec": 0.0,
+        }
 
-    q_vecs, emb_tok = embed_texts(client, [query])
-    query_kwargs: Dict[str, Any] = {
-        "query_embeddings": q_vecs,
-        "n_results": min(dense_k, total_cnt),
-        "include": ["documents", "metadatas", "distances"],
-    }
-    if doc_id_filter:
-        query_kwargs["where"] = {"doc_id": doc_id_filter}
-    if allowed_doc_ids is not None and not doc_id_filter:
-        query_kwargs["where"] = {"doc_id": {"$in": list(allowed_doc_ids)}}
-    dense_res = col.query(**query_kwargs)
-    dense_hits = _format_dense_results(dense_res)
+    dense_hits: List[Dict[str, Any]] = []
+    emb_tok = 0
+    dense_fallback = False
+    try:
+        q_vecs, emb_tok = embed_texts(client, [query])
+        query_kwargs: Dict[str, Any] = {
+            "query_embeddings": q_vecs,
+            "n_results": min(dense_k, total_cnt),
+            "include": ["documents", "metadatas", "distances"],
+        }
+        if doc_id_filter:
+            query_kwargs["where"] = {"doc_id": doc_id_filter}
+        if allowed_doc_ids is not None and not doc_id_filter:
+            query_kwargs["where"] = {"doc_id": {"$in": list(allowed_doc_ids)}}
+        dense_res = col.query(**query_kwargs)
+        dense_hits = _format_dense_results(dense_res)
+    except Exception:
+        dense_hits = []
+        emb_tok = 0
+        dense_fallback = True
 
     bm25, ids, docs, metas = _get_v2_bm25_index(chroma_dir)
     bm25_hits: List[Dict[str, Any]] = []
@@ -686,6 +700,7 @@ def retrieve_v2(
         "chunks": final_chunks,
         "embedding_tokens": emb_tok,
         "rerank_used": rerank_used,
+        "dense_fallback": dense_fallback,
         "elapsed_sec": round(time.perf_counter() - t0, 3),
     }
 

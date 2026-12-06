@@ -18,6 +18,7 @@ from src.db import (
     validate_readonly_sql,
 )
 from src.extractor import expand_pin_numbers
+from src.reviewed_specs import DIGITAL
 from src.schemas import SpecParameter
 
 
@@ -406,6 +407,62 @@ class TestDbSafety(unittest.TestCase):
             source_quote="VDD",
         )
         self.assertEqual(sp.test_conditions, '{"a": 1, "b": 2}')
+
+    def test_replace_document_bundle_skips_manual_errata_by_default(self) -> None:
+        doc_data = {
+            "doc_id": "NSI822x_Datasheet",
+            "doc_sha256": DIGITAL,
+            "vendor": "NOVOSENSE",
+            "family_name": "NSI822x",
+            "category": "Digital Isolator",
+            "revision": "2.0",
+            "total_pages": 34,
+        }
+        variants = [
+            {
+                "mpn": "NSI8220N0-DSPR",
+                "doc_id": "NSI822x_Datasheet",
+                "sub_model": "NSI8220",
+                "package_code": "SOP8",
+            }
+        ]
+        specs = [
+            {
+                "doc_id": "NSI822x_Datasheet",
+                "scope_level": "FAMILY",
+                "scope_value": "ALL",
+                "spec_category": "RECOMMENDED_OPERATING",
+                "param_symbol": "VDD",
+                "param_name_std": "supply_voltage",
+                "min_raw": 2.5,
+                "max_raw": 5.5,
+                "raw_unit": "V",
+                "si_min": 2.5,
+                "si_max": 5.5,
+                "si_unit": "V",
+                "source_page": 5,
+                "source_section": "4. Recommended",
+                "source_quote": "VDD 2.5 to 5.5 V",
+            }
+        ]
+
+        # 默认 apply_manual_errata=False，不应注入 reviewed_specs 硬编码勘误行
+        replace_document_bundle(self.db_path, doc_data, variants, specs, [])
+        auto_rows = execute_readonly_query(
+            self.db_path,
+            "SELECT param_symbol, typ_raw, max_raw FROM spec_parameters WHERE doc_id='NSI822x_Datasheet' AND source_page=8",
+        )
+        self.assertEqual(auto_rows, [])
+
+        # 显式开启 apply_manual_errata=True 时才写入人工复核勘误
+        replace_document_bundle(self.db_path, doc_data, variants, specs, [], apply_manual_errata=True)
+        errata_rows = execute_readonly_query(
+            self.db_path,
+            "SELECT param_symbol, typ_raw, max_raw FROM spec_parameters WHERE doc_id='NSI822x_Datasheet' AND source_page=8 ORDER BY param_symbol",
+        )
+        self.assertEqual(len(errata_rows), 2)
+        self.assertEqual(errata_rows[0]["param_symbol"], "IDD1(100M)")
+        self.assertEqual((errata_rows[0]["typ_raw"], errata_rows[0]["max_raw"]), (1.87, 2.52))
 
 
 if __name__ == "__main__":

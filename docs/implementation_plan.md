@@ -1,7 +1,7 @@
 # 芯片 Datasheet 智能解析与选型助手 — 分步实施计划（短平快 Sprint 清单）
 
 > 执行原则：**小步快跑、每步可验收、先冒烟后批量、每次只推进 1 个明确 Sprint 并汇报结果**。  
-> 模型与平台：阿里云百炼北京地域（`qwen-plus`、`text-embedding-v4`、`qwen-vl-ocr`、`qwen3-rerank`）+ 本地 Python 3.10（`.venv`）。  
+> 模型与平台：硅基流动（SiliconFlow OpenAI 兼容接口：`Qwen/Qwen3-30B-A3B-Instruct-2507`、`Qwen/Qwen3-VL-30B-A3B-Instruct`、`BAAI/bge-m3`、`BAAI/bge-reranker-v2-m3`，Sprint 1.1 由阿里云百炼零改业务代码切换而来）+ 本地 Python 3.10（`.venv`）。  
 > 实验协议详见：[ablation_experiment_plan.md](file:///D:/progg/chip-datasheet-assistant/docs/ablation_experiment_plan.md)。
 
 ---

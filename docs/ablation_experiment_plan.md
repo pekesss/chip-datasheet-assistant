@@ -9,23 +9,25 @@
 
 通过对 9 份纳芯微真实芯片 Datasheet（17~35 页，涵盖数字隔离器、隔离驱动、电流传感器、隔离放大器、隔离 CAN）的预调研，本项目锁定三大痛点，并提出如下待验证假设：
 
-1. **假设 H1（解析与跨页痛点）**：采用 `PyMuPDF` 目录路由 + `qwen-vl-ocr` 局部裁表转 HTML `<table>` + 4 条跨页/脚注缝合规则（V3），能显著消除固定切块和普通 Markdown 转换导致的跨页表头丢失与测试条件失联（Bad Case E1 / E2）。
+1. **假设 H1（解析与跨页痛点）**：采用 `PyMuPDF` 目录路由 + 视觉模型（`Qwen/Qwen3-VL-30B-A3B-Instruct`）局部裁表转 HTML `<table>` + 4 条跨页/脚注缝合规则（V3），能显著消除固定切块和普通 Markdown 转换导致的跨页表头丢失与测试条件失联（Bad Case E1 / E2）。
 2. **假设 H2（多变体与安全红线痛点）**：采用四层多变体 SQLite Schema（`documents / part_variants / spec_parameters / pin_definitions`）+ `Pint` 单位/修饰词归一化 + `ABSOLUTE_MAX_RATING` 物理隔离（V3），能将“一书多芯/多封装串味（E5）”与“绝对极限值误作工作值（E6）”压降至接近 0%。
-3. **假设 H3（混合检索与边界控制）**：结合 Text-to-SQL 确定性筛选、RRF + `qwen3-rerank` 语义检索与后置页码引用核验器（V3），能在控制单次查询成本的同时提升页码溯源真实性（Citation Grounding）与缺失/曲线题拒答准确率（E8）。
+3. **假设 H3（混合检索与边界控制）**：结合 Text-to-SQL 确定性筛选、RRF + 重排（`BAAI/bge-reranker-v2-m3`）语义检索与后置页码引用核验器（V3），能在控制单次查询成本的同时提升页码溯源真实性（Citation Grounding）与缺失/曲线题拒答准确率（E8）。
 
 ---
 
 ## 二、 正交三组消融对照组（V1 → V2 → V3）
 
-为干净剥离每一层改进的真实增益，三组对照必须锁定**同一基础生成模型（`qwen-plus` 非思考模式，`temperature=0.0`）**与**同一向量模型（`text-embedding-v4`，`dimensions=1024`）**，仅在解析、索引检索与校验层递进：
+> **模型与平台口径说明**：立项初期（Phase 0.5）基于阿里云百炼规划，Sprint 1.1 因阿里云账号欠费冻结即通过 OpenAI 兼容协议零改业务代码切换至**硅基流动（SiliconFlow）**：对话/结构化抽取锁定 `Qwen/Qwen3-30B-A3B-Instruct-2507`（`temperature=0.0`），VL OCR 采用 `Qwen/Qwen3-VL-30B-A3B-Instruct`，向量化采用 `BAAI/bge-m3`（1024 维），重排采用 `BAAI/bge-reranker-v2-m3`，跨模型家族盲审裁判采用 `deepseek-ai/DeepSeek-V3`。
+
+为干净剥离每一层改进的真实增益，三组对照必须锁定**同一基础生成模型（`Qwen/Qwen3-30B-A3B-Instruct-2507`，`temperature=0.0`）**与**同一向量模型（`BAAI/bge-m3`，`dimensions=1024`）**，仅在解析、索引检索与校验层递进：
 
 | 实验版本 | 解析与切分策略 | 索引与检索架构 | 推理与防幻觉机制 | 预期定位 |
 | :--- | :--- | :--- | :--- | :--- |
-| **V1（纯 RAG 基线）** | `PyMuPDF` 整本纯文本抽取 + 固定长度切块（500–800 Token，20% 重叠） | `text-embedding-v4` 纯稠密向量 Top-K 召回 | 召回片段直接拼入 Prompt 由 `qwen-plus` 作答 | 量化复现常规 ChatPDF 基线的跨页断表、料号召回差与极限值混淆问题 |
-| **V2（常规混合检索）** | `pymupdf4llm` 整本转 Markdown + 按章节切分（硬守卫保证单块 `< 4,000` Token） | `BM25` 关键词 + `text-embedding-v4` 向量检索（RRF 融合）+ `qwen3-rerank` 重排 | 工程化 System Prompt（要求区分极限/工作值、附测试条件与页码） | 测出“纯文本混合检索 + 重排 + Prompt 调优”的能力天花板与残余缺陷 |
-| **V3（神经符号创新版）** | `PyMuPDF` 目录路由 + `qwen-vl-ocr` 局部裁表转 HTML `<table>` + 4 条跨页与脚注缝合规则 | 四层多变体 SQLite（`Pint` SI 归一化 + 修饰词剥离 + `spec_category` 物理隔离）+ V2 混合检索补充正文 | 结构化约束抽取（`strict: true`）+ 本地只读 SQL 筛选 + 独立安全裕量卡片 + 后置页码引用核验器 | 全面治理 E1–E8 八类失效模式并压降 Token 消耗 |
+| **V1（纯 RAG 基线）** | `PyMuPDF` 整本纯文本抽取 + 固定长度切块（500–800 Token，20% 重叠） | `BAAI/bge-m3` 纯稠密向量 Top-K 召回 | 召回片段直接拼入 Prompt 由 `Qwen/Qwen3-30B-A3B-Instruct-2507` 作答 | 量化复现常规 ChatPDF 基线的跨页断表、料号召回差与极限值混淆问题 |
+| **V2（常规混合检索）** | `pymupdf4llm` 整本转 Markdown + 按章节切分（硬守卫保证单块 `< 4,000` Token） | `BM25` 关键词 + `BAAI/bge-m3` 向量检索（RRF 融合）+ `BAAI/bge-reranker-v2-m3` 重排 | 工程化 System Prompt（要求区分极限/工作值、附测试条件与页码） | 测出“纯文本混合检索 + 重排 + Prompt 调优”的能力天花板与残余缺陷 |
+| **V3（神经符号创新版）** | `PyMuPDF` 目录路由 + `Qwen/Qwen3-VL-30B-A3B-Instruct` 局部裁表转 HTML `<table>` + 4 条跨页与脚注缝合规则 | 四层多变体 SQLite（`Pint` SI 归一化 + 修饰词剥离 + `spec_category` 物理隔离）+ V2 混合检索补充正文（Embedding 失败自动降级本地 BM25） | 结构化约束抽取 + 本地只读 SQL 筛选 + 独立安全裕量卡片 + 后置页码/截断核验器 | 全面治理 E1–E8 八类失效模式并压降幻觉与截断风险 |
 
-> **技术约束提示**：调用阿里云百炼 `qwen3-rerank` 时，单次最多接收 500 篇文档且单篇上限为 `4,000` Token（超长将报错），因此 V2/V3 入库切片阶段必须加入硬性 Token 截断守卫。
+> **技术约束提示**：重排接口单篇文本上限为 `4,000` Token（超长将报错），因此 V2/V3 入库切片阶段必须加入硬性 Token 截断守卫（`< 3,500` 估算 Token）。
 
 ---
 
@@ -50,9 +52,11 @@
 4. 是否严格区分推荐工作值与 `Absolute Maximum Ratings`；
 5. 页码引用 `[Doc, P.X]` 是否真实存在且与原文一致。
 
-### 3. 防 Oracle Leak 物理隔离准则
+### 3. 防 Oracle Leak 物理隔离准则与双口径评估纪律
 - 评测集由 **GPT 作为独立命题官** 对照原 PDF 生成，主程代码与推理 Prompt **严禁**接触评分容差、标准答案关键词或预期子串；
-- 最终消融运行采用 **3× Repeat**（V1 / V2 / V3 各跑 3 轮），统计**均值 ± 标准差**（开发阶段可先跑 1 轮快速冒烟，定稿再跑满 3 轮）。
+- 最终消融运行采用 **3× Repeat**（V1 / V2 / V3 各跑 3 轮），统计**均值 ± 标准差**（开发阶段可先跑 1 轮快速冒烟，定稿再跑满 3 轮）；
+- **隔离人工勘误与规则快车道**：正式消融评测必须使用纯自动抽取入库（`replace_document_bundle(..., apply_manual_errata=False)`）且关闭规则直出快车道（`answer_v3(..., enable_rule_shortcuts=False)`）。生产/演示环境可选启用的人工勘误覆写层仅作为“企业级人工复核治理能力”单独说明，严禁混入自动抽取消融成绩；
+- **双口径评估纪律**：报告必须严格区分并同时记录两套指标——① **自动 80 原子声明忠实度**（`deepseek-ai/DeepSeek-V3` 跨家族盲审）；② **真实前台人工逐项核验**（主问正确率、无附带错误通关率、截断率），防止自动裁判只核原子声明而掩盖附带错误或末尾截断。
 
 ### 4. Golden JSON 标准题样例格式
 

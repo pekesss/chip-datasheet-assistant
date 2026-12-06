@@ -24,6 +24,7 @@ from src.config import (  # noqa: E402
     LLM_BASE_URL,
     PROCESSED_DIR,
     SQLITE_DB_PATH,
+    create_openai_client,
 )
 from src.rag_store import answer_v1, answer_v2  # noqa: E402
 from src.retriever import answer_v3  # noqa: E402
@@ -249,6 +250,7 @@ def _run_single_eval_case(
     judge_model: str,
     cache_dir: Path,
     use_cache: bool,
+    db_path: Path = SQLITE_DB_PATH,
 ) -> Dict[str, Any]:
     qid = item["question_id"]
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -265,9 +267,10 @@ def _run_single_eval_case(
         res = answer_v3(
             query,
             client,
-            db_path=SQLITE_DB_PATH,
+            db_path=db_path,
             chroma_dir=CHROMA_PERSIST_DIR,
             datasheets_dir=DATASHEETS_DIR,
+            enable_rule_shortcuts=False,
         )
     else:
         raise ValueError(f"未知版本: {version}")
@@ -281,7 +284,7 @@ def _run_single_eval_case(
         evidence_txt = "\n".join(c.get("text", "") for c in (res.get("retrieved_chunks") or []))
         verifier_res = verify_answer(
             res.get("answer") or "",
-            SQLITE_DB_PATH,
+            db_path,
             allowed_pages,
             evidence_text=evidence_txt,
         )
@@ -300,6 +303,7 @@ def _run_single_eval_case(
         "sources": res.get("sources") or [],
         "gold_page_recall": round(gold_recall, 4),
         "verifier_passed": bool(verifier_res.get("passed")),
+        "truncated": bool(verifier_res.get("truncated")),
         "verifier_warnings": verifier_res.get("warnings") or [],
         "grounded_citations": len(verifier_res.get("grounded_citations") or []),
         "claim_verdicts": verdicts,
@@ -315,6 +319,7 @@ def _run_single_eval_case(
         "completion_tokens": int(res.get("completion_tokens") or 0),
         "embedding_tokens": int(res.get("embedding_tokens") or 0),
         "rerank_used": bool(res.get("rerank_used")),
+        "dense_fallback": bool(res.get("dense_fallback")),
         "judge_tokens": j_pt + j_ct,
     }
     cache_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -403,6 +408,7 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     parser.add_argument("--limit", type=int, default=0, help="仅评测前 N 题（0 表示全量）")
+    parser.add_argument("--db", type=Path, default=SQLITE_DB_PATH, help="评测使用的 SQLite 数据库路径（默认 chips.db）")
     parser.add_argument("--no-cache", action="store_true", help="忽略本地评测缓存强制重跑")
     args = parser.parse_args()
 
@@ -428,7 +434,7 @@ def main() -> int:
     if args.limit > 0:
         dataset = dataset[: args.limit]
 
-    client = OpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL, timeout=90.0, max_retries=2)
+    client = create_openai_client(LLM_API_KEY, base_url=LLM_BASE_URL, timeout=90.0, max_retries=2)
     jobs: List[Tuple[str, int, Dict[str, Any]]] = []
     for ver in args.versions:
         for rep in range(1, args.repeats + 1):
@@ -455,6 +461,7 @@ def main() -> int:
                 args.judge_model,
                 EVAL_CACHE_DIR,
                 use_cache,
+                args.db,
             ): (ver, rep, item["question_id"])
             for ver, rep, item in jobs
         }

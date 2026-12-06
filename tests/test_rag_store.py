@@ -1,6 +1,9 @@
 """纯离线单元测试：V1 固定切片页码追踪、V2 Markdown 章节切片与 <4000 Token 守卫、BM25 分词与 RRF 融合。"""
 
 import unittest
+from unittest.mock import MagicMock, patch
+
+from rank_bm25 import BM25Okapi
 
 from src.config import DATASHEETS_DIR
 from src.rag_store import (
@@ -9,6 +12,7 @@ from src.rag_store import (
     chunk_pdf_v2_markdown,
     enforce_token_guard,
     estimate_tokens,
+    retrieve_v2,
     rrf_fuse,
     tokenize_for_bm25,
 )
@@ -74,6 +78,32 @@ class TestRagStoreOffline(unittest.TestCase):
         self.assertEqual(fused[0]["id"], "d_both")
         self.assertEqual(fused[0]["dense_rank"], 2)
         self.assertEqual(fused[0]["bm25_rank"], 2)
+
+    def test_retrieve_v2_falls_back_to_local_bm25_when_embedding_fails(self) -> None:
+        docs = [
+            "NSI6602 SOP16 RJA 150.5 degC/W thermal resistance isolation",
+            "NSI8220 digital isolator dual channel supply current",
+            "NSI1311 isolated amplifier shutdown enable timing",
+        ]
+        ids = ["doc_0", "doc_1", "doc_2"]
+        metas = [
+            {"doc_id": "NSI6602_Datasheet", "source_file": "NSI6602_Datasheet.pdf", "page_start": 6, "page_end": 6, "section_title": "Thermal"},
+            {"doc_id": "NSI822x_Datasheet", "source_file": "NSI822x_Datasheet.pdf", "page_start": 8, "page_end": 8, "section_title": "Supply"},
+            {"doc_id": "NSI1311_Datasheet", "source_file": "NSI1311_Datasheet.pdf", "page_start": 6, "page_end": 6, "section_title": "Timing"},
+        ]
+        bm25 = BM25Okapi([tokenize_for_bm25(d) for d in docs])
+        fake_col = MagicMock()
+        fake_col.count.return_value = 3
+
+        with patch("src.rag_store._get_chroma_collection", return_value=fake_col), patch(
+            "src.rag_store.embed_texts", side_effect=RuntimeError("vector service unreachable")
+        ), patch("src.rag_store._get_v2_bm25_index", return_value=(bm25, ids, docs, metas)):
+            res = retrieve_v2("NSI6602 SOP16 RJA", client=MagicMock(), use_rerank=False)
+
+        self.assertTrue(res["dense_fallback"])
+        self.assertEqual(res["embedding_tokens"], 0)
+        self.assertGreaterEqual(len(res["chunks"]), 1)
+        self.assertEqual(res["chunks"][0]["doc_id"], "NSI6602_Datasheet")
 
 
 if __name__ == "__main__":

@@ -296,3 +296,13 @@
 ### 2026-12-03 · Q20 量产验收限值核验
 
 复现原首答在末表将典型曲线提升为工作电流保证值。V3 对验收限值请求延迟展示草稿，复核同器件、同参数、适用工况的原文保证依据；自动修订后使用相同核验流程。已离线验证原始误答的拦截，在线复测受向量服务连接失败阻塞。逐题结果见 evaluation_report.md 的 Q20 回放记录。
+
+---
+
+### [2026-12-06] 全链路独立审计与工程纠偏（Git 基线 + 截断/筛选根治 + 评测污染隔离 + BM25 降级）
+- **审计发现**：对 11-29 ~ 12-03 改动、前台 20 题人工复核基线与 `query_logs.jsonl` 做全链路核查后，定位出 6 项真实工程问题：① `reviewed_specs.py` 与 `operating_check.py` 存在针对评测题型的硬编码勘误/窄正则捷径，破坏消融实验纯净性；② `target_docs` 非空且 `intent == "screening"` 时跳过确定性 SQL 改走动态 SQL 连续 3 次返回 0 行，叠加 450 行合并上限截断；③ `_call_synthesis()` 写死 `max_tokens=1600` 且未检测 `finish_reason == "length"`，导致 Q06/15/16/17 末尾腰斩仍被标 `passed=True`；④ 单子型号查询未降权被覆盖的 `FAMILY=ALL` 行（Q19）；⑤ `retrieve_v2()` 在 Embedding 网络异常时直接崩溃而非降级本地 BM25，`evaluate.py`/`ingest_sql.py` 未接入 `create_openai_client()` 代理绕过；⑥ 仓库尚无 Git 提交且实验文档仍残留旧百炼口径。
+- **采取方案**：
+  1. **建本地 Git 基线**：完成密钥与大文件审计后生成首个基线提交 `f4916a7`，并将核心 Bug 修复提交为 `febe118`；
+  2. **根治截断与指定候选筛选退化**：`max_tokens` 提至 `3200`、新增 `finish_reason == "length"` 与 `_looks_truncated()` 硬拦截、显式指定候选时强制走按 `doc_id` 逐库拉取与轮询均衡配额、`SUB_MODEL/PACKAGE` 专属行压过被覆盖 `FAMILY=ALL`、收紧综合 Prompt 禁止未经请求的延伸建议；
+  3. **剥离评测污染与增加网络弹性**：`replace_document_bundle()` 默认 `apply_manual_errata=False`、`answer_v3()` 新增 `enable_rule_shortcuts=True`（`evaluate.py` 强制传 `False` 并支持 `--db` 隔离评测库）、`retrieve_v2()` 在 Embedding 异常时自动降级本地 BM25（记录 `dense_fallback`）、`evaluate.py` 与 `ingest_sql.py` 统一改用 `create_openai_client()`，并同步更新 `ablation_experiment_plan.md` 与 `implementation_plan.md`。
+- **验证结果**：本地编译检查通过，全量离线单元测试 **54/54 PASS**（零跳过、零失败）。下一步按纯自动建库执行干净的在线复测并刷新 `evaluation_report.md`。

@@ -2,11 +2,14 @@
 
 import unittest
 from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from src.config import SQLITE_DB_PATH
-from src.retriever import _call_synthesis
+from src.db import init_db, upsert_document
+from src.retriever import _call_synthesis, answer_v3
 from src.text2sql import (
     _CURVE_READ_RE,
     _EXPLICIT_CURVE_CUE_RE,
@@ -242,6 +245,71 @@ class TestV3EngineOffline(unittest.TestCase):
         }
         self.assertIn(("SUB_MODEL", "NSI1300D25", 19.0), rin_vals)
         self.assertIn(("FAMILY", "ALL", 4.75), rin_vals)
+
+    def test_answer_v3_can_disable_rule_shortcuts_for_clean_eval(self) -> None:
+        plan = QueryPlan(intent="spec_lookup", target_chips=["NSI8220N0-DSPR"], param_keywords=["IDD1", "IDD2"])
+        sql = {
+            "target_docs": ["NSI822x_Datasheet"],
+            "sql_statements": [],
+            "variants": [],
+            "specs": [],
+            "pins": [],
+            "screening_rows": [],
+            "sql_retries": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+        }
+        with TemporaryDirectory() as tmpdir:
+            temp_db = Path(tmpdir) / "test.db"
+            init_db(temp_db)
+            upsert_document(
+                temp_db,
+                {
+                    "doc_id": "NSI822x_Datasheet",
+                    "doc_sha256": "test_sha_nsi822x",
+                    "vendor": "NOVOSENSE",
+                    "family_name": "NSI822x",
+                    "category": "Digital Isolator",
+                    "revision": "2.0",
+                    "total_pages": 34,
+                },
+            )
+            with patch.multiple(
+                "src.retriever",
+                extract_query_plan=MagicMock(return_value=(plan, 0, 0)),
+                run_structured_sql_query=MagicMock(return_value=sql),
+                fetch_safety_margin_card=MagicMock(return_value=[]),
+                retrieve_v2=MagicMock(
+                    return_value={
+                        "chunks": [
+                            {
+                                "id": "c1",
+                                "text": "IDD1 typ 1.87 mA, max 2.52 mA",
+                                "doc_id": "NSI822x_Datasheet",
+                                "source_file": "NSI822x_Datasheet.pdf",
+                                "page_start": 8,
+                                "page_end": 8,
+                            }
+                        ],
+                        "embedding_tokens": 0,
+                        "rerank_used": False,
+                        "dense_fallback": True,
+                    }
+                ),
+                exact_current_budget=MagicMock(side_effect=AssertionError("should not call shortcut when disabled")),
+                _call_synthesis=MagicMock(return_value=("IDD1 典型 1.87 mA [NSI822x_Datasheet.pdf, P.8]。", 10, 5)),
+            ):
+                res = answer_v3(
+                    "NSI8220N0-DSPR 两侧 3.3 V、100 Mbps、CL = 15 pF 的 IDD1 与 IDD2？",
+                    MagicMock(),
+                    db_path=temp_db,
+                    datasheets_dir=Path(tmpdir),
+                    enable_rule_shortcuts=False,
+                )
+
+        self.assertTrue(res["dense_fallback"])
+        self.assertTrue(res["verifier"]["passed"])
+        self.assertIn("1.87 mA", res["answer"])
 
 
 if __name__ == "__main__":
