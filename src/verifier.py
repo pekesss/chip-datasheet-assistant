@@ -90,6 +90,33 @@ def _expand_page_tokens(pages_str: str) -> List[int]:
     return pages
 
 
+def _looks_truncated(answer: str) -> bool:
+    """检测输出是否在粗体、Markdown 表格或句中连接符处被截断。"""
+    text = (answer or "").rstrip()
+    if not text:
+        return False
+    lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return False
+    last_line = lines[-1]
+
+    # 1. 末行未闭合的粗体标记
+    if last_line.count("**") % 2 == 1 and not re.search(r"[。！？.!?）)」】\"']$", last_line):
+        return True
+
+    # 2. 未完成的 Markdown 表格分隔行、孤立竖线或半截单元格
+    if last_line.lstrip().startswith("|"):
+        stripped = last_line.strip()
+        if re.fullmatch(r"\|[\s:\-\|]*", stripped) or not stripped.endswith("|") or stripped.count("|") < 2:
+            return True
+
+    # 3. 末尾落在冒号、逗号、顿号、左括号或连接符上（排除水平分割线）
+    if not re.fullmatch(r"[-*_]{3,}", last_line.strip()) and re.search(r"[:：，,、(\[（【\-—]$", last_line):
+        return True
+
+    return False
+
+
 def verify_answer(
     answer: str,
     db_path: Path,
@@ -99,6 +126,7 @@ def verify_answer(
     supply_reliability: bool = False,
     unrequested_power_ranking: bool = False,
     review_limit: bool = False,
+    truncated: bool = False,
 ) -> Dict[str, object]:
     """
     校验生成回答中的出处引用与完整料号实体：
@@ -202,9 +230,13 @@ def verify_answer(
                     and re.search(r"曲线|趋势估算|估读|典型值", claim)):
                 warnings.append("同一结论将曲线或典型估值用作验收保证值。请删除推算上限并说明手册证据的适用范围。")
                 break
+    is_truncated = bool(truncated or _looks_truncated(answer or ""))
+    if is_truncated:
+        warnings.append("回答在输出中途被长度上限截断，请精简冗余表述并完整输出结论与表格。")
     passed = not warnings
     return {
         "passed": passed,
+        "truncated": is_truncated,
         "outside_current_budget": outside_budget,
         "mixed_current_limits": mixed_currents,
         "warnings": warnings,

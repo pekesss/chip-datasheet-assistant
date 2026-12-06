@@ -1,14 +1,19 @@
 """Sprint 2.2 纯离线单元测试：验证后置引用核验器（Verifier）、目标文档解析、曲线意图检测与真实 chips.db 护栏。"""
 
 import unittest
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from src.config import SQLITE_DB_PATH
+from src.retriever import _call_synthesis
 from src.text2sql import (
     _CURVE_READ_RE,
     _EXPLICIT_CURVE_CUE_RE,
     QueryPlan,
     fetch_safety_margin_card,
     resolve_target_docs,
+    run_structured_sql_query,
 )
 from src.verifier import current_budget_only, missing_operating_inputs, supply_reliability_query, verify_answer
 
@@ -93,6 +98,150 @@ class TestV3EngineOffline(unittest.TestCase):
         osc_query = "用示波器验证 NSI1042-Q1 的隐性位宽"
         self.assertIsNone(_CURVE_READ_RE.search(osc_query))
         self.assertIsNone(_EXPLICIT_CURVE_CUE_RE.search(osc_query))
+
+    def test_verifier_detects_truncation_flag_and_broken_tail(self) -> None:
+        if not SQLITE_DB_PATH.exists():
+            self.skipTest("缺少 chips.db")
+
+        allowed = {"NSI6602_Datasheet": {6}}
+        complete = (
+            "**结论**：NSI6602B-DSWR 隔离耐压 5700 Vrms [NSI6602_Datasheet.pdf, P.6]。\n\n"
+            "| 型号 | RJA |\n| --- | --- |\n| NSI6602B-DSWR | 97.0 °C/W |"
+        )
+        res_ok = verify_answer(complete, SQLITE_DB_PATH, allowed, evidence_text="NSI6602B-DSWR")
+        self.assertTrue(res_ok["passed"])
+        self.assertFalse(res_ok["truncated"])
+
+        res_flag = verify_answer(complete, SQLITE_DB_PATH, allowed, evidence_text="NSI6602B-DSWR", truncated=True)
+        self.assertFalse(res_flag["passed"])
+        self.assertTrue(res_flag["truncated"])
+
+        broken_samples = [
+            "候选为 **NSI822x",
+            "| 项目 | 规格 |\n|---|---|\n|",
+            "| 项目 | 规格 |\n|---|---|",
+            "| 项目 | 值 |\n| VISO | 5000",
+            "结论如下：",
+        ]
+        for sample in broken_samples:
+            with self.subTest(sample=sample):
+                res = verify_answer(sample, SQLITE_DB_PATH, allowed)
+                self.assertFalse(res["passed"])
+                self.assertTrue(res["truncated"])
+
+    def test_call_synthesis_records_finish_reason_meta(self) -> None:
+        client = MagicMock()
+        client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="完整回答"), finish_reason="length")],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=3200),
+        )
+        meta = {}
+        result = _call_synthesis(client, "sys", "usr", meta=meta)
+        self.assertEqual(result, ("完整回答", 10, 3200))
+        self.assertEqual(meta["finish_reason"], "length")
+        self.assertEqual(client.chat.completions.create.call_args.kwargs["max_tokens"], 3200)
+
+        stream_chunks = [
+            SimpleNamespace(usage=None, choices=[SimpleNamespace(delta=SimpleNamespace(content="片段一"), finish_reason=None)]),
+            SimpleNamespace(usage=None, choices=[SimpleNamespace(delta=SimpleNamespace(content="片段二"), finish_reason="length")]),
+            SimpleNamespace(usage=SimpleNamespace(prompt_tokens=12, completion_tokens=3200), choices=[]),
+        ]
+        client.chat.completions.create.return_value = nullcontext(iter(stream_chunks))
+        drafts = []
+        stream_meta = {}
+        stream_res = _call_synthesis(client, "sys", "usr", on_text=drafts.append, meta=stream_meta)
+        self.assertEqual(stream_res, ("片段一片段二", 12, 3200))
+        self.assertEqual(stream_meta["finish_reason"], "length")
+        self.assertEqual(client.chat.completions.create.call_args.kwargs["max_tokens"], 3200)
+
+    def test_specified_candidate_screening_uses_deterministic_sql_without_truncation(self) -> None:
+        if not SQLITE_DB_PATH.exists():
+            self.skipTest("缺少 chips.db")
+
+        plan1 = QueryPlan(
+            intent="screening",
+            target_chips=["NSI822x", "NSI6602", "NSI66x1A"],
+            target_packages=["SOP8", "SOW8", "SOW16"],
+            param_keywords=["VISO", "VIOWM", "CIO"],
+        )
+        res1 = run_structured_sql_query(
+            "只评估隔离栅规格。候选为 NSI822x SOP8/SOW8、NSI6602 SOW16、NSI66x1A SOW16，要求 VISO >= 5000 Vrms, VIOWM >= 1500 Vrms, CIO <= 0.6 pF。",
+            plan1,
+            client=None,
+            db_path=SQLITE_DB_PATH,
+        )
+        self.assertEqual(
+            set(res1["target_docs"]),
+            {"NSI822x_Datasheet", "NSI6602_Datasheet", "NSI66x1A_NSI6611_Datasheet"},
+        )
+        self.assertLessEqual(len(res1["specs"]), 80)
+        for did in res1["target_docs"]:
+            cnt = sum(1 for r in res1["specs"][:80] if r["doc_id"] == did)
+            self.assertGreaterEqual(cnt, 20)
+
+        plan2 = QueryPlan(
+            intent="screening",
+            target_chips=["NSI824x", "NSI6601", "NSI1042-Q1"],
+            target_packages=["SOP16(600mil)", "SOW8", "SOP16(300mil)"],
+            param_keywords=["CLR", "DTI", "CIO"],
+        )
+        res2 = run_structured_sql_query(
+            "候选 NSI824x SOP16(600mil)、NSI6601 SOW8、NSI1042-Q1 SOP16(300mil)，要求 CLR >= 8 mm, DTI >= 28 um, CIO <= 1 pF。",
+            plan2,
+            client=None,
+            db_path=SQLITE_DB_PATH,
+        )
+        self.assertEqual(
+            set(res2["target_docs"]),
+            {"NSI824x_Datasheet", "NSI6601_Datasheet", "NSI1042-Q1_Datasheet"},
+        )
+        for did in res2["target_docs"]:
+            cnt = sum(1 for r in res2["specs"][:80] if r["doc_id"] == did)
+            self.assertGreaterEqual(cnt, 20)
+
+    def test_single_submodel_query_deprioritizes_overridden_family_all(self) -> None:
+        if not SQLITE_DB_PATH.exists():
+            self.skipTest("缺少 chips.db")
+
+        plan_single = QueryPlan(
+            intent="spec_lookup",
+            target_chips=["NSI1300D25"],
+            param_keywords=["RIN", "single_ended_input_resistance", "PSRR"],
+        )
+        res_single = run_structured_sql_query(
+            "NSI1300D25 的典型单端输入电阻 RIN 和 PSRR 是多少？",
+            plan_single,
+            client=None,
+            db_path=SQLITE_DB_PATH,
+        )
+        rin_rows = [
+            (i, r["scope_level"], r["scope_value"], r["typ_raw"])
+            for i, r in enumerate(res_single["specs"])
+            if r["param_name_std"] == "single_ended_input_resistance"
+        ]
+        sub_idx = next(i for i, sl, sv, val in rin_rows if sl == "SUB_MODEL" and sv == "NSI1300D25" and val == 19.0)
+        fam_indices = [i for i, sl, sv, _ in rin_rows if sl == "FAMILY" and sv == "ALL"]
+        if fam_indices:
+            self.assertLess(sub_idx, fam_indices[0])
+
+        plan_multi = QueryPlan(
+            intent="screening",
+            target_chips=["NSI1300D05", "NSI1300D25"],
+            param_keywords=["RIN", "single_ended_input_resistance"],
+        )
+        res_multi = run_structured_sql_query(
+            "候选 NSI1300D05 和 NSI1300D25，按典型单端输入电阻至少 19 kΩ 选型。",
+            plan_multi,
+            client=None,
+            db_path=SQLITE_DB_PATH,
+        )
+        rin_vals = {
+            (r["scope_level"], r["scope_value"], r["typ_raw"])
+            for r in res_multi["specs"]
+            if r["param_name_std"] == "single_ended_input_resistance"
+        }
+        self.assertIn(("SUB_MODEL", "NSI1300D25", 19.0), rin_vals)
+        self.assertIn(("FAMILY", "ALL", 4.75), rin_vals)
 
 
 if __name__ == "__main__":

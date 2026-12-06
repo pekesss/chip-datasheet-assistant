@@ -26,7 +26,10 @@ IntentType = Literal[
 ]
 
 _CHIP_TOKEN_RE = re.compile(r"\bNS[IM]\d{3,4}[A-Z0-9]*(?:-[A-Z0-9]+)?\b", re.IGNORECASE)
-_PKG_TOKEN_RE = re.compile(r"\b(?:SOP16|SOW16|SOW14|SOP8|SOW8|LGA13|SSOP16)\b", re.IGNORECASE)
+_PKG_TOKEN_RE = re.compile(
+    r"\b(?:SOP16(?:\((?:600|300|150)mil\))?|SOW16|SOW14|SOP8(?:\(300mil\))?|SOW8|LGA13|SSOP16)\b",
+    re.IGNORECASE,
+)
 _PIN_NUM_RE = re.compile(r"(?:pin|引脚)\s*#?\s*(\d{1,2})\b", re.IGNORECASE)
 _EXPLICIT_CURVE_CUE_RE = re.compile(
     r"(?:曲线|降额|波形图|特性图|curve|derating|plot|graph|figure\s*\d|图\s*\d)",
@@ -42,10 +45,10 @@ _ABS_MAX_HINT_RE = re.compile(r"(绝对最大|极限|损坏|耐受|长期|安全
 
 _CATEGORY_HINTS: List[Tuple[re.Pattern[str], List[str]]] = [
     (re.compile(r"(供电|电压|vdd|vcc|vddi|vdda|vddb|温度|ta\b|tj\b|工作范围|6\.?0\s*v)", re.IGNORECASE), ["RECOMMENDED_OPERATING", "ELECTRICAL_CHAR"]),
-    (re.compile(r"(耐压|隔离|viso|viowm|viorm|cmt|爬电|电气间隙|安规|ul1577|vde)", re.IGNORECASE), ["INSULATION_SAFETY", "ELECTRICAL_CHAR"]),
+    (re.compile(r"(耐压|隔离|viso|viowm|viorm|cmt|爬电|电气间隙|安规|ul1577|vde|cio|ci0|dti|clr|绝缘|隔离电容|电容|间隙|绝缘厚度)", re.IGNORECASE), ["INSULATION_SAFETY", "ELECTRICAL_CHAR"]),
     (re.compile(r"(热阻|rja|rθja|rjc|结到|散热|thermal)", re.IGNORECASE), ["THERMAL_INFO"]),
     (re.compile(r"(延迟|脉宽|速率|mbps|上升时间|下降时间|td|tpd|switching)", re.IGNORECASE), ["SWITCHING_CHAR"]),
-    (re.compile(r"(电流|灵敏度|量程|增益|失调|驱动|峰值|静态|icc|idd)", re.IGNORECASE), ["ELECTRICAL_CHAR"]),
+    (re.compile(r"(电流|灵敏度|量程|增益|失调|驱动|峰值|静态|icc|idd|电阻|rin|带宽|bw|psrr|uvlo|欠压|位宽|延迟|线性输入|输入范围)", re.IGNORECASE), ["ELECTRICAL_CHAR"]),
 ]
 
 
@@ -347,6 +350,95 @@ def _score_spec_relevance(
     return score
 
 
+def _chip_matches_scope(chip: str, scope_val: str) -> bool:
+    cu = chip.upper().strip()
+    su = scope_val.upper().strip()
+    if not cu or not su or su == "ALL":
+        return False
+    return cu == su or cu in su or su in cu
+
+
+def _chip_belongs_to_doc(chip: str, doc_id: str, variants: Sequence[Dict[str, Any]]) -> bool:
+    cu = chip.upper().strip()
+    du = doc_id.upper()
+    if cu in du:
+        return True
+    fam_head = du.replace("_DATASHEET", "").rstrip("X")
+    if fam_head and (cu.startswith(fam_head) or fam_head in cu):
+        return True
+    for v in variants:
+        if v.get("doc_id") == doc_id:
+            if cu in str(v.get("mpn") or "").upper() or cu in str(v.get("sub_model") or "").upper() or str(v.get("sub_model") or "").upper() in cu:
+                return True
+    return False
+
+
+def _is_specific_submodel_token(chip: str, doc_id: str) -> bool:
+    cu = chip.upper().strip()
+    doc_stem = doc_id.upper().replace("_DATASHEET", "")
+    if not cu or cu.endswith("X") or cu == doc_stem:
+        return False
+    return True
+
+
+def _rank_specs_with_scope_priority(
+    rows: Sequence[Dict[str, Any]],
+    keywords: Sequence[str],
+    priority_cats: Sequence[str],
+    target_pkgs: Sequence[str],
+    target_chips: Sequence[str] = (),
+    query_cues: Sequence[str] = (),
+    variants: Sequence[Dict[str, Any]] = (),
+) -> List[Dict[str, Any]]:
+    """按相关性打分排序，并在单子型号/单封装精确命中时降权已被覆盖的 FAMILY=ALL 通用行。"""
+    specific_keys = set()
+    pkg_uppers = [p.upper().strip() for p in target_pkgs if p.strip()]
+    for r in rows:
+        sl = (r.get("scope_level") or "").upper()
+        sv = (r.get("scope_value") or "").upper()
+        pstd = (r.get("param_name_std") or "").lower()
+        if not pstd:
+            continue
+        if sl == "MPN" and any(_chip_matches_scope(c, sv) for c in target_chips):
+            specific_keys.add((r.get("doc_id"), pstd))
+        elif sl == "SUB_MODEL" and any(_chip_matches_scope(c, sv) for c in target_chips):
+            specific_keys.add((r.get("doc_id"), pstd))
+        elif sl == "PACKAGE" and any(p in sv or sv in p for p in pkg_uppers):
+            specific_keys.add((r.get("doc_id"), pstd))
+
+    single_submodel_docs = set()
+    for did in {r.get("doc_id") for r in rows if r.get("doc_id")}:
+        matched = [c for c in target_chips if _chip_belongs_to_doc(c, did, variants)]
+        if len(matched) == 1 and _is_specific_submodel_token(matched[0], did):
+            single_submodel_docs.add(did)
+
+    def _effective_score(row: Dict[str, Any]) -> int:
+        base = _score_spec_relevance(
+            row,
+            keywords,
+            priority_cats,
+            target_pkgs,
+            target_chips=target_chips,
+            query_cues=query_cues,
+        )
+        sl = (row.get("scope_level") or "").upper()
+        sv = (row.get("scope_value") or "").upper()
+        did = row.get("doc_id")
+        pstd = (row.get("param_name_std") or "").lower()
+        if sl == "MPN" and any(_chip_matches_scope(c, sv) for c in target_chips):
+            base += 14
+        elif sl == "SUB_MODEL" and any(_chip_matches_scope(c, sv) for c in target_chips):
+            base += 12
+        elif sl == "PACKAGE" and any(p in sv or sv in p for p in pkg_uppers):
+            base += 10
+        elif sl == "FAMILY" and (did, pstd) in specific_keys:
+            if did in single_submodel_docs or (not target_chips and len(pkg_uppers) == 1):
+                base -= 15
+        return base
+
+    return sorted(rows, key=_effective_score, reverse=True)
+
+
 def _clean_generated_sql(raw_text: str) -> str:
     txt = (raw_text or "").strip()
     m = re.search(r"```(?:sql)?\s*(.*?)```", txt, flags=re.S | re.I)
@@ -415,9 +507,9 @@ def _screen_candidates(
         WHERE spec_category != 'ABSOLUTE_MAX_RATING'
         GROUP BY param_name_std, spec_category
         ORDER BY cnt DESC
-        LIMIT 35
+        LIMIT 80
         """,
-        max_rows=35,
+        max_rows=80,
     )
     param_hint = "\n".join(
         f"- {p['param_name_std']} ({p['spec_category']}, si_unit={p['si_units']})"
@@ -443,7 +535,8 @@ def _screen_candidates(
         "匹配料号作用域用 `(s.scope_level='FAMILY' OR (s.scope_level='SUB_MODEL' AND s.scope_value LIKE '%'||v.sub_model||'%') OR (s.scope_level='PACKAGE' AND s.scope_value=v.package_code) OR (s.scope_level='MPN' AND s.scope_value=v.mpn))`；\n"
         "4. 对工作温度上限，注意库内既可能叫 `operating_temperature` 也可能叫 `ambient_temperature` 或 `ta`（优先 `s.spec_category='RECOMMENDED_OPERATING'` 且 `COALESCE(s.si_max, s.max_raw) >= 125`）；\n"
         "5. 对隔离耐压，可用 `s.param_name_std='withstand_isolation_voltage' AND COALESCE(s.si_typ, s.si_min, s.si_max) >= 5000`（并可结合 `v.isolation_grade` 验证）；\n"
-        "6. SELECT 必须包含 `v.doc_id, v.mpn, v.sub_model, v.package_code, d.category, v.isolation_grade` 及命中的参数值和 `s.source_page`，加 `LIMIT 40`。"
+        "6. `v.mpn` 是带封装后缀的完整订购料号，按子型号过滤请用 `v.sub_model` 或 `v.mpn LIKE ...`；`s.test_conditions` 永远非 NULL（默认为 `'{}'`），严禁写 `s.test_conditions IS NULL`；参数名匹配优先使用 `LIKE` 或同时匹配 `param_name_std` 与 `param_symbol`；\n"
+        "7. SELECT 必须包含 `v.doc_id, v.mpn, v.sub_model, v.package_code, d.category, v.isolation_grade` 及命中的参数值和 `s.source_page`，加 `LIMIT 40`。"
     )
 
     messages: List[Dict[str, str]] = [
@@ -544,7 +637,8 @@ def run_structured_sql_query(
     screening_rows: List[Dict[str, Any]] = []
     sql_retries = pt = ct = 0
 
-    if target_docs and plan.intent != "screening":
+    use_deterministic = bool(target_docs) and (plan.intent != "screening" or bool(plan.target_chips))
+    if use_deterministic:
         placeholders = ", ".join("?" for _ in target_docs)
 
         var_sql = (
@@ -552,17 +646,16 @@ def run_structured_sql_query(
             f"FROM part_variants WHERE doc_id IN ({placeholders}) ORDER BY doc_id, sub_model, package_code, mpn"
         )
         sql_statements.append(var_sql.replace("?", "'...'"))
-        variants = execute_readonly_query(db_path, var_sql, tuple(target_docs), max_rows=80)
+        variants = execute_readonly_query(db_path, var_sql, tuple(target_docs), max_rows=120)
 
-        # 物理排除 ABSOLUTE_MAX_RATING 拉取全部非极限候选行后，在内存中按相关度排序截取 Top 60，避免漏掉不同命名的行
-        spec_sql = (
-            f"SELECT doc_id, scope_level, scope_value, spec_category, param_symbol, param_name_std, "
-            f"min_raw, typ_raw, max_raw, raw_unit, si_min, si_typ, si_max, si_unit, value_qualifier, "
-            f"test_conditions, footnote_text, source_page, source_section, source_quote "
-            f"FROM spec_parameters WHERE doc_id IN ({placeholders}) AND spec_category != 'ABSOLUTE_MAX_RATING'"
+        # 按 doc_id 逐文档拉取非极限参数行，避免多文档合并查询触达单次上限而被截丢后续文档
+        single_doc_spec_sql = (
+            "SELECT doc_id, scope_level, scope_value, spec_category, param_symbol, param_name_std, "
+            "min_raw, typ_raw, max_raw, raw_unit, si_min, si_typ, si_max, si_unit, value_qualifier, "
+            "test_conditions, footnote_text, source_page, source_section, source_quote "
+            "FROM spec_parameters WHERE doc_id = ? AND spec_category != 'ABSOLUTE_MAX_RATING'"
         )
-        sql_statements.append(spec_sql.replace("?", "'...'"))
-        all_doc_specs = execute_readonly_query(db_path, spec_sql, tuple(target_docs), max_rows=450)
+        sql_statements.append(single_doc_spec_sql.replace("?", "'...'") + f" -- per doc ({len(target_docs)} docs)")
 
         priority_cats = _infer_priority_categories(query)
         all_kws = list(plan.param_keywords) + [c.param_keyword for c in plan.numeric_constraints] + list(plan.target_chips)
@@ -570,43 +663,38 @@ def run_structured_sql_query(
             re.findall(r"\b\d+(?:\.\d+)?\b", query)
             + [c for c in re.findall(r"[A-Za-z0-9_+-]{2,}", query) if c.upper() not in {x.upper() for x in plan.target_chips}]
         ))
-        scored = sorted(
-            all_doc_specs,
-            key=lambda r: _score_spec_relevance(
-                r,
-                all_kws,
-                priority_cats,
-                plan.target_packages,
-                target_chips=plan.target_chips,
-                query_cues=query_cues,
-            ),
-            reverse=True,
-        )
-        # 多文档查询按 doc_id 分配配额，防止大文档挤占小文档参数；单文档保留前 80 条
+
         if len(target_docs) >= 2:
-            per_doc_cap = max(28, 96 // len(target_docs))
-            by_doc: Dict[str, List[Dict[str, Any]]] = {did: [] for did in target_docs}
-            for row in scored:
-                did = row.get("doc_id")
-                if did in by_doc and len(by_doc[did]) < per_doc_cap:
-                    by_doc[did].append(row)
-            specs = []
+            per_doc_cap = max(20, 80 // len(target_docs))
+            doc_ranked: Dict[str, List[Dict[str, Any]]] = {}
             for did in target_docs:
-                specs.extend(by_doc[did])
-            specs = sorted(
-                specs,
-                key=lambda r: _score_spec_relevance(
-                    r,
+                doc_rows = execute_readonly_query(db_path, single_doc_spec_sql, (did,), max_rows=350)
+                doc_ranked[did] = _rank_specs_with_scope_priority(
+                    doc_rows,
                     all_kws,
                     priority_cats,
                     plan.target_packages,
                     target_chips=plan.target_chips,
                     query_cues=query_cues,
-                ),
-                reverse=True,
-            )
+                    variants=variants,
+                )[:per_doc_cap]
+            specs = []
+            max_len = max((len(v) for v in doc_ranked.values()), default=0)
+            for idx in range(max_len):
+                for did in target_docs:
+                    if idx < len(doc_ranked[did]):
+                        specs.append(doc_ranked[did][idx])
         else:
-            specs = scored[:80]
+            doc_rows = execute_readonly_query(db_path, single_doc_spec_sql, (target_docs[0],), max_rows=350)
+            specs = _rank_specs_with_scope_priority(
+                doc_rows,
+                all_kws,
+                priority_cats,
+                plan.target_packages,
+                target_chips=plan.target_chips,
+                query_cues=query_cues,
+                variants=variants,
+            )[:80]
 
         need_pins = (
             plan.intent == "pin_lookup"

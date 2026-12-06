@@ -131,7 +131,12 @@ def json_line(row: Dict[str, Any]) -> str:
 
 
 def _call_synthesis(
-    client: OpenAI, system_prompt: str, user_prompt: str, on_text=None
+    client: OpenAI,
+    system_prompt: str,
+    user_prompt: str,
+    on_text=None,
+    max_tokens: int = 3200,
+    meta: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, int, int]:
     extra_kwargs: Dict[str, Any] = {}
     if "dashscope" in LLM_BASE_URL.lower():
@@ -142,7 +147,7 @@ def _call_synthesis(
     resp = client.chat.completions.create(
         model=LLM_MODEL,
         temperature=0.0,
-        max_tokens=1600,
+        max_tokens=max_tokens,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -152,15 +157,25 @@ def _call_synthesis(
     if on_text:
         parts = []
         pt = ct = 0
+        finish_reason = None
         with resp as stream:
             for chunk in stream:
                 if chunk.usage:
                     pt, ct = chunk.usage.prompt_tokens, chunk.usage.completion_tokens
-                if chunk.choices and chunk.choices[0].delta.content:
-                    parts.append(chunk.choices[0].delta.content)
-                    on_text("".join(parts))
+                if chunk.choices:
+                    ch0 = chunk.choices[0]
+                    if getattr(ch0, "finish_reason", None):
+                        finish_reason = ch0.finish_reason
+                    if ch0.delta.content:
+                        parts.append(ch0.delta.content)
+                        on_text("".join(parts))
+        if meta is not None:
+            meta["finish_reason"] = finish_reason
         return "".join(parts).strip(), pt, ct
-    ans = (resp.choices[0].message.content or "").strip()
+    ans = (resp.choices[0].message.content or "").strip() if resp.choices else ""
+    finish_reason = getattr(resp.choices[0], "finish_reason", None) if resp.choices else None
+    if meta is not None:
+        meta["finish_reason"] = finish_reason
     pt = int(resp.usage.prompt_tokens) if resp.usage and resp.usage.prompt_tokens else 0
     ct = int(resp.usage.completion_tokens) if resp.usage and resp.usage.completion_tokens else 0
     return ans, pt, ct
@@ -339,7 +354,9 @@ def answer_v3(
             "1. **绝对极限隔离**：第 3 节为推荐工作/电气参数，第 5 节为 `ABSOLUTE_MAX_RATING`（绝对最大额定值，超推荐上限但未超极限时不能判定为可长期安全工作，必须明确拒绝长期工作在推荐上限之外并附上安全裕量提示）；\n"
             "2. **多封装与多子型号严格区分**：按不同封装（SOP16/SOW16/SOW14/LGA13）或子型号分别给出精确原始数值、单位与测试条件（`VDD`/`Ta`/脚注）；\n"
             "3. **真实页码引用**：每个核心结论末尾必须用真实文件名和页码标注，格式为 `[NSI6602_Datasheet.pdf, P.6]`，**绝对禁止写 `[文件名, P.X]` 等字面占位符**，也禁止引用证据里未出现过的页码或虚构完整料号；\n"
-            "4. **无解诚实拒答**：证据中没有的参数或不存在的型号特性，直接说明“手册未提供该规格”或“当前库无满足全部条件的料号”，严禁猜测补全。"
+            "4. **无解诚实拒答**：证据中没有的参数或不存在的型号特性，直接说明“手册未提供该规格”或“当前库无满足全部条件的料号”，严禁猜测补全；\n"
+            "5. **克制边界与完整收尾**：仅回答用户明确询问的器件、封装、工况与参数，严禁擅自延伸补充未经请求的封装清单、经验裕量（如“建议预留 20% 裕量”）、未询问工况档位数值、手册章节编号猜测或额外测试激励建议；派生算术（如倍数/差值）须确保精确，否则直接列出原值；内容较多时优先用精炼表格呈现并确保完整收尾；\n"
+            "6. **子型号/封装优先于通用行**：当同一参数在证据中同时存在 `MPN`/`SUB_MODEL`/`PACKAGE` 专属行与 `FAMILY=ALL` 通用行时，针对该特定子型号或封装必须采用专属行数值，严禁以 `FAMILY=ALL` 覆盖专属规格。"
         )
     review_limit = bool(re.search(
         r"量产验收|验收(?:标准|上限|限值)|保证(?:的)?(?:上限|最大值)|guaranteed (?:maximum|limit)|production acceptance",
@@ -366,6 +383,7 @@ def answer_v3(
         system_prompt += "\n逐域列数即可，保留典型值温度。不要从某一侧电流推断整体功耗优劣。"
     user_prompt = f"用户问题：{query}\n\n=== 检索与数据库核验上下文 ===\n{full_evidence}"
 
+    syn_meta: Dict[str, Any] = {}
     if on_stage:
         on_stage("生成草稿，等待引用核验")
     if missing:
@@ -377,7 +395,13 @@ def answer_v3(
         answer, checked_pages = checked_load or budget
         allowed_pages.setdefault(target_docs[0], set()).update(checked_pages)
     else:
-        answer, pt_syn, ct_syn = _call_synthesis(client, system_prompt, user_prompt, None if current_only or reliability or review_limit else on_text)
+        answer, pt_syn, ct_syn = _call_synthesis(
+            client,
+            system_prompt,
+            user_prompt,
+            None if current_only or reliability or review_limit else on_text,
+            meta=syn_meta,
+        )
         total_pt += pt_syn
         total_ct += ct_syn
 
@@ -386,9 +410,10 @@ def answer_v3(
         on_stage("核验引用与料号")
     verify_options = dict(evidence_text=full_evidence, current_only=current_only, review_limit=review_limit,
                           supply_reliability=reliability, unrequested_power_ranking=no_power_ranking)
-    def check_draft(draft: str) -> dict:
+    def check_draft(draft: str, draft_meta: Optional[Dict[str, Any]] = None) -> dict:
         nonlocal total_pt, total_ct
-        result = verify_answer(draft, db_path, allowed_pages, **verify_options)
+        is_truncated = bool(draft_meta and draft_meta.get("finish_reason") == "length")
+        result = verify_answer(draft, db_path, allowed_pages, **verify_options, truncated=is_truncated)
         if review_limit and result["passed"]:
             verdict, pt, ct = _call_synthesis(
                 client,
@@ -406,20 +431,27 @@ def answer_v3(
                 result["warnings"].append("验收限值证据核验未通过：" + verdict.strip())
         return result
 
-    verifier_res = check_draft(answer)
+    verifier_res = check_draft(answer, syn_meta)
     if not verifier_res["passed"]:
+        trunc_hint = (
+            "3. 原回答因长度上限被截断，请大幅精简冗余分析，优先用紧凑表格列出各候选器件与结论，确保完整收尾；\n"
+            if verifier_res.get("truncated")
+            else ""
+        )
         repair_prompt = (
             f"你刚才的回答未通过后置核验器，问题如下：{verifier_res['warnings']}\n"
             f"请立即修正原回答（保持其余正确事实与数值不变）：\n"
             f"1. 删除或替换所有占位符、不存在的 MPN 与越界页码；\n"
-            f"2. 只能引用以下允许的真实文档与页码：{ {f'{k}.pdf': sorted(v) for k, v in allowed_pages.items()} }。\n\n"
+            f"2. 只能引用以下允许的真实文档与页码：{ {f'{k}.pdf': sorted(v) for k, v in allowed_pages.items()} }。\n"
+            f"{trunc_hint}\n"
             f"用户问题：{query}\n原回答：\n{answer}\n可用于修正的原始证据：\n{full_evidence}"
         )
-        repaired_ans, pt_rep, ct_rep = _call_synthesis(client, system_prompt, repair_prompt)
+        rep_meta: Dict[str, Any] = {}
+        repaired_ans, pt_rep, ct_rep = _call_synthesis(client, system_prompt, repair_prompt, meta=rep_meta)
         total_pt += pt_rep
         total_ct += ct_rep
         answer = repaired_ans
-        verifier_res = check_draft(answer)
+        verifier_res = check_draft(answer, rep_meta)
         if verifier_res["mixed_current_limits"]:
             answer = "本次回答混用了供电与输出引脚电流，现有核验结果不足以判断能否长期运行。"
         if verifier_res["outside_current_budget"]:
