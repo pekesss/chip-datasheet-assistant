@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Secrets & local config
+.env
+
+# Local databases & generated artifacts
+*.db
+*.sqlite
+*.sqlite3
+chroma_db/
+data/processed/*
+!data/processed/.gitkeep
+!data/processed/sample_chips.json
+
+# Raw datasheet PDFs (download locally via data/datasheets/DOWNLOAD_GUIDE.md)
+data/datasheets/*.pdf
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

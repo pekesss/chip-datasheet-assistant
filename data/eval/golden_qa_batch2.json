@@ -1,0 +1,272 @@
+[
+  {
+    "question_id": "Q11",
+    "category": "单器件精细参数查询",
+    "question": "用示波器验证 NSI1042-Q1 的隐性位宽。已知 TXD 上的隐性位宽为 200 ns，应分别在 CAN 总线和 RXD 引脚上使用怎样的最小、最大位宽作为验收界限？",
+    "expected_answer_summary": "总线上的隐性位宽范围为 155～210 ns，RXD 上对应的位宽范围为 120～220 ns。",
+    "atomic_claims": [
+      "总线隐性位宽 tbit(bus) 的最小值为 155 ns。",
+      "总线隐性位宽 tbit(bus) 的最大值为 210 ns。",
+      "RXD 位宽 tbit(RXD) 的最小值为 120 ns。",
+      "RXD 位宽 tbit(RXD) 的最大值为 220 ns。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI1042-Q1_Datasheet.pdf",
+        "page": 8,
+        "locator": "第 6.2 节，tbit(bus) 与 tbit(RXD) 各自对应 tbit(TXD) = 200 ns 的一行"
+      }
+    ]
+  },
+  {
+    "question_id": "Q12",
+    "category": "单器件精细参数查询",
+    "question": "NSI1311 两侧电源保持稳定，固件仅翻转 SHTDN 来唤醒或关断器件。请按 SHTDN 的下降沿、上升沿分别给出器件完成相应动作所需时间的典型值和最大值。",
+    "expected_answer_summary": "SHTDN 下降沿触发使能，典型 80 µs、最大 100 µs。上升沿触发关断，典型 1.2 µs、最大 5 µs。",
+    "atomic_claims": [
+      "SHTDN 由高变低时，典型使能时间为 80 µs。",
+      "SHTDN 由高变低时，最大使能时间为 100 µs。",
+      "SHTDN 由低变高时，典型关断时间为 1.2 µs。",
+      "SHTDN 由低变高时，最大关断时间为 5 µs。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI1311_Datasheet.pdf",
+        "page": 6,
+        "locator": "第 5.1 节续表，Timing 下的 Device enable time 和 Shutdown time 行"
+      }
+    ]
+  },
+  {
+    "question_id": "Q13",
+    "category": "一书多芯 / 一芯多封装辨析",
+    "question": "为 NSI8241 和 NSI8242 共用的测试工装配置 C 通道。对每个子型号，激励应接哪一脚，输出探头应接哪一脚？请按 INC 和 OUTC 的实际引脚作答。",
+    "expected_answer_summary": "NSI8241 从 5 脚激励、在 12 脚测量。NSI8242 的 C 通道方向相反，从 12 脚激励、在 5 脚测量。",
+    "atomic_claims": [
+      "NSI8241 的 INC 为 5 脚。",
+      "NSI8241 的 OUTC 为 12 脚。",
+      "NSI8242 的 INC 为 12 脚。",
+      "NSI8242 的 OUTC 为 5 脚。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI824x_Datasheet.pdf",
+        "page": 3,
+        "locator": "图 1.2、图 1.3 和表 1.1 的 INC、OUTC 行"
+      }
+    ]
+  },
+  {
+    "question_id": "Q14",
+    "category": "一书多芯 / 一芯多封装辨析",
+    "question": "NSI6601 从 SOP8 改为 SOW8，需要更新连续交流隔离电压和热模型。请为每种封装分别给出最大工作隔离电压 VIOWM 的交流有效值，以及结到环境热阻 RθJA。",
+    "expected_answer_summary": "SOP8 为 700 Vrms、120 °C/W。SOW8 为 1500 Vrms、110 °C/W。",
+    "atomic_claims": [
+      "SOP8 的交流 VIOWM 为 700 Vrms。",
+      "SOW8 的交流 VIOWM 为 1500 Vrms。",
+      "SOP8 的 RθJA 为 120 °C/W。",
+      "SOW8 的 RθJA 为 110 °C/W。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI6601_Datasheet.pdf",
+        "page": 4,
+        "locator": "第 5 节 Thermal Information，Junction-to-ambient thermal resistance 行"
+      },
+      {
+        "filename": "NSI6601_Datasheet.pdf",
+        "page": 11,
+        "locator": "第 7.2 节，SOP8 的 Maximum Working Isolation Voltage，AC voltage 行"
+      },
+      {
+        "filename": "NSI6601_Datasheet.pdf",
+        "page": 13,
+        "locator": "第 7.5 节，SOW8 的 Maximum Working Isolation Voltage，AC voltage 行"
+      }
+    ]
+  },
+  {
+    "question_id": "Q15",
+    "category": "多约束跨芯片筛选对比",
+    "question": "分流器信号相对 GND1 在 −50 mV 至 +50 mV 之间变化。候选放大器为 NSI1300D05、NSI1300D25 和 NSI1311。要求推荐线性输入范围覆盖完整信号，典型单端输入电阻至少为 19 kΩ，且输出带宽的 Min 栏至少为 250 kHz。对 NSI1300 取 INN 接 GND1。应选哪款？请给出筛选依据，并说明能否用 NSI1311 的典型带宽通过最后一项。",
+    "expected_answer_summary": "选 NSI1300D25。其线性范围为 ±250 mV，典型单端输入电阻为 19 kΩ，最小输出带宽为 250 kHz。D05 的典型单端输入电阻为 4.75 kΩ。NSI1311 的线性输入范围为 0.02～2 V，带宽仅列出典型值 400 kHz。",
+    "atomic_claims": [
+      "NSI1300D25 是唯一同时满足三项要求的候选型号。",
+      "NSI1300D05 的单端输入电阻典型值为 4.75 kΩ，低于门槛。",
+      "NSI1311 的推荐线性输入范围为 0.02～2 V，无法覆盖题设的负输入。",
+      "NSI1311 的 400 kHz 位于 Typ 栏，Min 栏为空，无法据此通过最小带宽筛选。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI1300_Datasheet.pdf",
+        "page": 4,
+        "locator": "第 3 节，两款子型号的 Linear differential input full scale voltage"
+      },
+      {
+        "filename": "NSI1300_Datasheet.pdf",
+        "page": 6,
+        "locator": "第 5.1 节 NSI1300D05 续表，Single-ended input resistance 与 Output bandwidth"
+      },
+      {
+        "filename": "NSI1300_Datasheet.pdf",
+        "page": 8,
+        "locator": "第 5.2 节 NSI1300D25 续表，Single-ended input resistance 与 Output bandwidth"
+      },
+      {
+        "filename": "NSI1311_Datasheet.pdf",
+        "page": 4,
+        "locator": "第 3 节，Linear differential input full scale voltage"
+      },
+      {
+        "filename": "NSI1311_Datasheet.pdf",
+        "page": 5,
+        "locator": "第 5.1 节，Output Bandwidth 的 Min、Typ 栏"
+      }
+    ]
+  },
+  {
+    "question_id": "Q16",
+    "category": "多约束跨芯片筛选对比",
+    "question": "只比较隔离栅的物理和电气规格。候选为 NSI824x 的 SOP16(600mil) 和 SOP16(150mil)、NSI6601 的 SOW8，以及 NSI1042-Q1 的 SOP16(300mil)。要求最小外部电气间隙 CLR ≥ 8 mm、内部绝缘距离 DTI ≥ 28 µm、1 MHz 下表列隔离电容 CIO ≤ 1 pF。哪个候选通过？其余每个候选具体卡在哪一项？",
+    "expected_answer_summary": "仅 NSI824x SOP16(600mil) 通过，其 CLR、DTI 和 CIO 分别为 15 mm、28 µm 和 0.8 pF。另三个候选分别因 CLR、DTI 和 CIO 未达标而落选。",
+    "atomic_claims": [
+      "NSI824x SOP16(600mil) 同时满足三项要求。",
+      "NSI824x SOP16(150mil) 的 CLR 仅为 4 mm。",
+      "NSI6601 SOW8 的 DTI 仅为 20 µm。",
+      "NSI1042-Q1 SOP16(300mil) 的 CIO 为 1.2 pF，超过上限。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI824x_Datasheet.pdf",
+        "page": 14,
+        "locator": "第 6.1 节，CLR 与 DTI 行及两种 SOP16 的列标题"
+      },
+      {
+        "filename": "NSI824x_Datasheet.pdf",
+        "page": 16,
+        "locator": "第 6.2 节续表，Isolation capacitance 行"
+      },
+      {
+        "filename": "NSI6601_Datasheet.pdf",
+        "page": 10,
+        "locator": "第 7.1 节，SOW8 列的 CLR 和 DTI"
+      },
+      {
+        "filename": "NSI6601_Datasheet.pdf",
+        "page": 13,
+        "locator": "第 7.5 节，SOW8 的 Isolation Capacitance 行"
+      },
+      {
+        "filename": "NSI1042-Q1_Datasheet.pdf",
+        "page": 12,
+        "locator": "第 7.1 节，SOP16(300mil) 的 CLR 与 DTI"
+      },
+      {
+        "filename": "NSI1042-Q1_Datasheet.pdf",
+        "page": 13,
+        "locator": "第 7.2 节续表，Isolation Capacitance 行"
+      }
+    ]
+  },
+  {
+    "question_id": "Q17",
+    "category": "绝对极限值 vs 推荐工作条件陷阱",
+    "question": "同一块板上的 NSI6601B 驱动侧电源设在 VCC2−VEE2 的推荐上限。故障分析假设 NSI1042-Q1 的 CANH 相对其 GND2 持续处在同一数值的正电压。请确定该电压，再核对 CANH 单脚的推荐正上限和绝对最大正上限。能否把这个故障点列为保证正常通信的工作点？",
+    "expected_answer_summary": "故障点为 +32 V，高于 CANH 的推荐上限 +30 V，低于绝对最大上限 +58 V。手册不保证在该故障点正常通信。",
+    "atomic_claims": [
+      "NSI6601B 的 VCC2−VEE2 推荐上限为 32 V，因此题设 CANH 电压为 +32 V。",
+      "NSI1042-Q1 单个总线引脚的推荐正上限为 +30 V。",
+      "NSI1042-Q1 的 CANH 绝对最大正上限为 +58 V。",
+      "不能把 CANH 持续处于 +32 V 列为手册保证正常通信的工作点。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI6601_Datasheet.pdf",
+        "page": 4,
+        "locator": "第 4 节，VCC2−VEE2 (NSI6601B) 行"
+      },
+      {
+        "filename": "NSI1042-Q1_Datasheet.pdf",
+        "page": 4,
+        "locator": "表 1.2 的 GND2 引脚说明；第 2 节 Maximum BUS Pin Voltage 行"
+      },
+      {
+        "filename": "NSI1042-Q1_Datasheet.pdf",
+        "page": 5,
+        "locator": "第 4 节，Voltage at bus pins (separately or common mode) 行"
+      }
+    ]
+  },
+  {
+    "question_id": "Q18",
+    "category": "绝对极限值 vs 推荐工作条件陷阱",
+    "question": "NSI1311 的 VDD1 = 5.0 V，GND1 = 0 V。有人把手册中的 2.56 V 当作可保证线性的正向输入满量程，理由是 VIN 仍低于引脚的绝对最大电压。请核对线性上限、2.56 V 的表项含义和本工况下的 VIN 绝对最大正上限，并判断能否按线性测量点验收。",
+    "expected_answer_summary": "不能。推荐线性输入上限为 2 V，2.56 V 是输出削顶前差分输入电压的典型值。VIN 的绝对最大正上限为 VDD1 + 0.5 V，本工况下为 5.5 V。",
+    "atomic_claims": [
+      "NSI1311 推荐线性输入范围的正上限为 2 V。",
+      "2.56 V 是 VClipping 的典型值。",
+      "VIN 的绝对最大正上限为 VDD1 + 0.5 V，在题设供电下为 5.5 V。",
+      "不能将 2.56 V 作为保证线性的输入点验收。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI1311_Datasheet.pdf",
+        "page": 4,
+        "locator": "第 2 节 VIN 绝对最大值；第 3 节 VClipping 的 Typ 栏与 VFSR 的 Max 栏"
+      }
+    ]
+  },
+  {
+    "question_id": "Q19",
+    "category": "跨页表格或表底脚注",
+    "question": "为 NSI1300D25 建立电源扰动模型。分别在 VDD1、VDD2 上施加 100 mV、10 kHz 的纹波时，两侧各应录入哪个典型交流 PSRR？若把 VDD2 扰动改为直流，又应录入哪个典型值？保留手册中的符号，并根据表底脚注说明这些数值折算到哪一端。",
+    "expected_answer_summary": "VDD1 的交流 PSRR 为 −102 dB，VDD2 的交流 PSRR 为 −85 dB，VDD2 的直流 PSRR 为 −90 dB。脚注 (1) 说明这些数值均折算到输入端。",
+    "atomic_claims": [
+      "在指定纹波条件下，VDD1 的典型交流 PSRR 为 −102 dB。",
+      "在指定纹波条件下，VDD2 的典型交流 PSRR 为 −85 dB。",
+      "VDD2 的典型直流 PSRR 为 −90 dB。",
+      "PSRR 表项的脚注 (1) 将其定义为折算到输入端的数值。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI1300_Datasheet.pdf",
+        "page": 7,
+        "locator": "第 5.2 节标题 Electrical Characteristics: NSI1300D25"
+      },
+      {
+        "filename": "NSI1300_Datasheet.pdf",
+        "page": 8,
+        "locator": "第 5.2 节，Power supply rejection ratio (1) 的 VDD1 交流行与 VDD2 直流行"
+      },
+      {
+        "filename": "NSI1300_Datasheet.pdf",
+        "page": 9,
+        "locator": "页首续表的 VDD2 交流 PSRR 行，表底脚注 (1) Input referred"
+      }
+    ]
+  },
+  {
+    "question_id": "Q20",
+    "category": "无解 / 缺项 / 特性曲线拒答",
+    "question": "NSI6601 的 VCC1 = 5 V、VCC2 = 15 V、VEE2 = GND2，开关频率为 100 kHz，环境温度为 100 °C。请给出可写入量产验收标准的 VCC1 工作电流保证上限。若手册不足以给出上限，请指出应看哪条曲线、可估读到什么量级，以及直流表中的 1.5 mA 能否用于此处。",
+    "expected_answer_summary": "手册没有给出该工况下 VCC1 工作电流的保证上限。图 6.2 的 100 kHz 曲线在 100 °C 附近约为 2.2 mA，只支持典型估读。直流表中的 1.5 mA 对应输入侧静态电流的最大值。",
+    "atomic_claims": [
+      "该工况下的 VCC1 工作电流缺少可用于量产验收的保证上限。",
+      "对应的是图 6.2 中 100 kHz 的输入侧工作电流典型曲线。",
+      "在 100 °C 处可从该曲线估读出约 2.2 mA。",
+      "1.5 mA 是输入侧静态供电电流的最大值。"
+    ],
+    "gold_sources": [
+      {
+        "filename": "NSI6601_Datasheet.pdf",
+        "page": 5,
+        "locator": "第 6.1 节，Input Supply Quiescent Current 的 Max 栏"
+      },
+      {
+        "filename": "NSI6601_Datasheet.pdf",
+        "page": 8,
+        "locator": "第 6.3 节测试条件及图 6.2，100 kHz 曲线、环境温度横轴和 VCC1 工作电流纵轴"
+      }
+    ]
+  }
+]
