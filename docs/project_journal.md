@@ -305,4 +305,4 @@
   1. **建本地 Git 基线**：完成密钥与大文件审计后生成首个基线提交 `f4916a7`，并将核心 Bug 修复提交为 `febe118`；
   2. **根治截断与指定候选筛选退化**：`max_tokens` 提至 `3200`、新增 `finish_reason == "length"` 与 `_looks_truncated()` 硬拦截、显式指定候选时强制走按 `doc_id` 逐库拉取与轮询均衡配额、`SUB_MODEL/PACKAGE` 专属行压过被覆盖 `FAMILY=ALL`、收紧综合 Prompt 禁止未经请求的延伸建议；
   3. **剥离评测污染与增加网络弹性**：`replace_document_bundle()` 默认 `apply_manual_errata=False`、`answer_v3()` 新增 `enable_rule_shortcuts=True`（`evaluate.py` 强制传 `False` 并支持 `--db` 隔离评测库）、`retrieve_v2()` 在 Embedding 异常时自动降级本地 BM25（记录 `dense_fallback`）、`evaluate.py` 与 `ingest_sql.py` 统一改用 `create_openai_client()`，并同步更新 `ablation_experiment_plan.md` 与 `implementation_plan.md`。
-- **验证结果**：本地编译检查通过，全量离线单元测试 **54/54 PASS**（零跳过、零失败）。下一步按纯自动建库执行干净的在线复测并刷新 `evaluation_report.md`。
+- **验证结果**：本地编译检查通过，全量离线单元测试 **57/57 PASS**（零跳过、零失败）；纯净自动在线复测（`chips_auto_eval.db`，`apply_manual_errata=False`，`enable_rule_shortcuts=False`）实测：`AtomicFaith=90.0% (72/80)`、`Exact 4/4=80.0% (16/20)`、`AbsMaxConf=0.0%`、`VarBleed=0.0%`、`AbstAcc=100.0%`、`GoldPageRec=90.5%`、`VerPass=100.0%`、`P50=32.474s`、`E1–E8 总错误=6`（详表与残余 4 题剖析见 `docs/evaluation_report.md`）。

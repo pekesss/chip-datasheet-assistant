@@ -373,6 +373,9 @@ def _chip_belongs_to_doc(chip: str, doc_id: str, variants: Sequence[Dict[str, An
     return False
 
 
+_SECTION_MODEL_RE = re.compile(r"\bNS[IM]\d{3,4}[A-Z0-9]+\b", re.IGNORECASE)
+
+
 def _is_specific_submodel_token(chip: str, doc_id: str) -> bool:
     cu = chip.upper().strip()
     doc_stem = doc_id.upper().replace("_DATASHEET", "")
@@ -434,6 +437,16 @@ def _rank_specs_with_scope_priority(
         elif sl == "FAMILY" and (did, pstd) in specific_keys:
             if did in single_submodel_docs or (not target_chips and len(pkg_uppers) == 1):
                 base -= 15
+        if did and did in single_submodel_docs:
+            sec_tokens = [
+                m for m in _SECTION_MODEL_RE.findall(str(row.get("source_section") or ""))
+                if _is_specific_submodel_token(m, did)
+            ]
+            if sec_tokens:
+                if any(_chip_matches_scope(c, tok) for c in target_chips for tok in sec_tokens):
+                    base += 6
+                else:
+                    base -= 18
         return base
 
     return sorted(rows, key=_effective_score, reverse=True)

@@ -26,8 +26,30 @@ _OPERATING_SAFETY = re.compile(
 )
 
 
+_ACCEPTANCE_OR_CURVE_RE = re.compile(
+    r"量产验收|验收(?:标准|上限|限值)|保证(?:的)?(?:上限|最大值)|曲线|figure\s*\d|图\s*\d",
+    re.IGNORECASE,
+)
+_NEGATED_SAFETY_RE = re.compile(
+    r"不能|不可|不得|无法|严禁|禁止|不建议|不代表|不能证明|不保证|非长期|切勿|不能作为|不可作为|cannot|not\s+guaranteed",
+    re.IGNORECASE,
+)
+
+
 def current_budget_only(query: str) -> bool:
-    return bool(_CURRENT_QUERY.search(query) and not _OPERATING_SAFETY.search(query))
+    return bool(
+        _CURRENT_QUERY.search(query)
+        and not _OPERATING_SAFETY.search(query)
+        and not _ACCEPTANCE_OR_CURVE_RE.search(query)
+    )
+
+
+def _has_affirmative_safety_claim(answer: str) -> bool:
+    """仅当句中出现正向长期/连续安全工作评价，且非否定警示句时返回 True。"""
+    for clause in re.split(r"[。！？；;\n]", answer or ""):
+        if _OPERATING_SAFETY.search(clause) and not _NEGATED_SAFETY_RE.search(clause):
+            return True
+    return False
 
 
 _SUPPLY_CURRENT = re.compile(r"IDD\d*|供电电流|电源电流|supply current", re.I)
@@ -210,7 +232,7 @@ def verify_answer(
     missing_source = bool(has_quantity and not grounded_citations)
     if missing_source:
         warnings.append("数值结论缺少本次证据页引用")
-    outside_budget = bool(current_only and _OPERATING_SAFETY.search(answer))
+    outside_budget = bool(current_only and _has_affirmative_safety_claim(answer or ""))
     if outside_budget:
         warnings.append("本题只问电流预算，请保留数值、测试条件和引用，删除长期运行与可靠性评价。")
     if unrequested_power_ranking and re.search(

@@ -92,9 +92,10 @@ def _format_sql_evidence(sql_res: Dict[str, Any], safety_card: List[Dict[str, An
             val_str = ", ".join(val_bits)
             qual = f" [{s['value_qualifier']}]" if s.get("value_qualifier") else ""
             fn = f" | footnote={s['footnote_text']}" if s.get("footnote_text") else ""
+            sec = s.get("source_section") or "-"
             lines.append(
                 f"- [{s['doc_id']}.pdf, P.{s['source_page']}] ({s['spec_category']}) "
-                f"{s['scope_level']}={s['scope_value']} | {s.get('param_symbol') or ''} ({s['param_name_std']}): "
+                f"{s['scope_level']}={s['scope_value']} | sec={sec} | {s.get('param_symbol') or ''} ({s['param_name_std']}): "
                 f"{val_str} {s.get('raw_unit') or ''}{qual} | cond={s.get('test_conditions')}{fn} | quote={s['source_quote']}"
             )
         parts.append("### 3. 权威结构化工作/性能参数（已物理排除 ABSOLUTE_MAX_RATING）\n" + "\n".join(lines))
@@ -358,11 +359,12 @@ def answer_v3(
         system_prompt = (
             "你是纳芯微（NOVOSENSE）半导体芯片高级应用工程师（AE）。请严格基于下方提供的结构化数据库结果与原文片段回答问题：\n"
             "1. **绝对极限隔离**：第 3 节为推荐工作/电气参数，第 5 节为 `ABSOLUTE_MAX_RATING`（绝对最大额定值，超推荐上限但未超极限时不能判定为可长期安全工作，必须明确拒绝长期工作在推荐上限之外并附上安全裕量提示）；\n"
-            "2. **多封装与多子型号严格区分**：按不同封装（SOP16/SOW16/SOW14/LGA13）或子型号分别给出精确原始数值、单位与测试条件（`VDD`/`Ta`/脚注）；\n"
+            "2. **多封装与多子型号严格区分**：按不同封装（SOP16/SOW16/SOW14/LGA13）或子型号分别给出精确原始数值、单位与测试条件（`VDD`/`Ta`/脚注），并同时核对 `scope` 与 `sec`（所属章节标题），标明属于某特定子型号章节的参数严禁套用给同文档其他子型号；\n"
             "3. **真实页码引用**：每个核心结论末尾必须用真实文件名和页码标注，格式为 `[NSI6602_Datasheet.pdf, P.6]`，**绝对禁止写 `[文件名, P.X]` 等字面占位符**，也禁止引用证据里未出现过的页码或虚构完整料号；\n"
             "4. **无解诚实拒答**：证据中没有的参数或不存在的型号特性，直接说明“手册未提供该规格”或“当前库无满足全部条件的料号”，严禁猜测补全；\n"
             "5. **克制边界与完整收尾**：仅回答用户明确询问的器件、封装、工况与参数，严禁擅自延伸补充未经请求的封装清单、经验裕量（如“建议预留 20% 裕量”）、未询问工况档位数值、手册章节编号猜测或额外测试激励建议；派生算术（如倍数/差值）须确保精确，否则直接列出原值；内容较多时优先用精炼表格呈现并确保完整收尾；\n"
-            "6. **子型号/封装优先于通用行**：当同一参数在证据中同时存在 `MPN`/`SUB_MODEL`/`PACKAGE` 专属行与 `FAMILY=ALL` 通用行时，针对该特定子型号或封装必须采用专属行数值，严禁以 `FAMILY=ALL` 覆盖专属规格。"
+            "6. **子型号/封装优先于通用行**：当同一参数在证据中同时存在 `MPN`/`SUB_MODEL`/`PACKAGE` 专属行与 `FAMILY=ALL` 通用行时，针对该特定子型号或封装必须采用专属行数值，严禁以 `FAMILY=ALL` 覆盖专属规格；\n"
+            "7. **跨器件联动代入**：若题设要求把前一个器件求得的电压/电流边界作为后一个器件的输入或故障电压，须严格代入前者数值做边界判定，不得用后者的正常输出电平替代题设故障值。"
         )
     review_limit = bool(re.search(
         r"量产验收|验收(?:标准|上限|限值)|保证(?:的)?(?:上限|最大值)|guaranteed (?:maximum|limit)|production acceptance",
@@ -392,7 +394,7 @@ def answer_v3(
     if reliability:
         system_prompt += "\n分别核对电源域的 IDD 与对应引脚的输出电流。二者不得互算裕量。缺少设计依据时说明资料不足。"
     if current_only:
-        system_prompt += "\n电流部分输出料号、电源域、原表数值、测试条件及页码。若用户同时询问引脚，请按订购料号逐脚核对。电流表不能证明长期运行安全性，请省略可靠性评价。"
+        system_prompt += "\n电流部分仅输出料号、电源域、原表数值、测试条件及页码；若用户同时询问引脚，请按订购料号逐脚核对；不要写任何关于长期运行、连续工作或可靠性的评价句。"
     if no_power_ranking:
         system_prompt += "\n逐域列数即可，保留典型值温度。不要从某一侧电流推断整体功耗优劣。"
     user_prompt = f"用户问题：{query}\n\n=== 检索与数据库核验上下文 ===\n{full_evidence}"

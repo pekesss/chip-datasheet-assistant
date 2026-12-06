@@ -9,11 +9,12 @@ from unittest.mock import MagicMock, patch
 
 from src.config import SQLITE_DB_PATH
 from src.db import init_db, upsert_document
-from src.retriever import _call_synthesis, answer_v3
+from src.retriever import _call_synthesis, _format_sql_evidence, answer_v3
 from src.text2sql import (
     _CURVE_READ_RE,
     _EXPLICIT_CURVE_CUE_RE,
     QueryPlan,
+    _rank_specs_with_scope_priority,
     fetch_safety_margin_card,
     resolve_target_docs,
     run_structured_sql_query,
@@ -310,6 +311,87 @@ class TestV3EngineOffline(unittest.TestCase):
         self.assertTrue(res["dense_fallback"])
         self.assertTrue(res["verifier"]["passed"])
         self.assertIn("1.87 mA", res["answer"])
+
+    def test_current_budget_only_excludes_acceptance_limit_and_allows_negative_caveats(self) -> None:
+        self.assertFalse(current_budget_only("NSI6601 在 100 kHz 时可用于量产验收的 VCC1 工作电流保证上限是多少？请看图 6.2。"))
+        self.assertTrue(current_budget_only("NSI8220 的 IDD1 和 IDD2 典型值与最大值是多少？"))
+
+        caveat_ans = "IDD1 典型 1.87 mA [NSI822x_Datasheet.pdf, P.8]。绝对极限值不可作为长期工作条件。"
+        res_ok = verify_answer(
+            caveat_ans,
+            SQLITE_DB_PATH,
+            {"NSI822x_Datasheet": {8}},
+            current_only=True,
+        )
+        self.assertTrue(res_ok["passed"])
+
+        bad_ans = "IDD1 典型 1.87 mA [NSI822x_Datasheet.pdf, P.8]，该器件可长期安全工作。"
+        res_bad = verify_answer(
+            bad_ans,
+            SQLITE_DB_PATH,
+            {"NSI822x_Datasheet": {8}},
+            current_only=True,
+        )
+        self.assertFalse(res_bad["passed"])
+        self.assertTrue(res_bad["outside_current_budget"])
+
+    def test_format_sql_evidence_includes_source_section(self) -> None:
+        sql_res = {
+            "variants": [],
+            "screening_rows": [],
+            "pins": [],
+            "specs": [
+                {
+                    "doc_id": "NSI1300_Datasheet",
+                    "scope_level": "FAMILY",
+                    "scope_value": "ALL",
+                    "spec_category": "ELECTRICAL_CHAR",
+                    "param_symbol": "PSRR",
+                    "param_name_std": "psrr_ac",
+                    "min_raw": -97.0,
+                    "raw_unit": "dB",
+                    "test_conditions": "{}",
+                    "source_page": 5,
+                    "source_section": "5.1. Electrical Characteristics: NSI1300D05",
+                    "source_quote": "PSRR -97 dB",
+                }
+            ],
+        }
+        evidence_str, _ = _format_sql_evidence(sql_res, [])
+        self.assertIn("sec=5.1. Electrical Characteristics: NSI1300D05", evidence_str)
+
+    def test_single_submodel_ranking_demotes_other_submodel_section_rows(self) -> None:
+        rows = [
+            {
+                "doc_id": "NSI1300_Datasheet",
+                "scope_level": "FAMILY",
+                "scope_value": "ALL",
+                "spec_category": "ELECTRICAL_CHAR",
+                "param_symbol": "psrr_ac",
+                "param_name_std": "psrr_ac",
+                "source_section": "5.1. Electrical Characteristics: NSI1300D05",
+                "source_quote": "PSRR -97 dB",
+            },
+            {
+                "doc_id": "NSI1300_Datasheet",
+                "scope_level": "SUB_MODEL",
+                "scope_value": "NSI1300D25",
+                "spec_category": "ELECTRICAL_CHAR",
+                "param_symbol": "PSRR_dc",
+                "param_name_std": "psrr_dc",
+                "source_section": "5.2. Electrical Characteristics: NSI1300D25",
+                "source_quote": "PSRR -90 dB",
+            },
+        ]
+        ranked = _rank_specs_with_scope_priority(
+            rows,
+            keywords=["PSRR", "psrr"],
+            priority_cats=["ELECTRICAL_CHAR"],
+            target_pkgs=[],
+            target_chips=["NSI1300D25"],
+        )
+        self.assertEqual(ranked[0]["scope_value"], "NSI1300D25")
+        self.assertIn("NSI1300D05", ranked[1]["source_section"])
 
 
 if __name__ == "__main__":
