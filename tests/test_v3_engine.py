@@ -297,7 +297,9 @@ class TestV3EngineOffline(unittest.TestCase):
                         "dense_fallback": True,
                     }
                 ),
-                exact_current_budget=MagicMock(side_effect=AssertionError("should not call shortcut when disabled")),
+                build_current_budget=MagicMock(side_effect=AssertionError("should not call shortcut when disabled")),
+                psrr_evidence=MagicMock(side_effect=AssertionError("should not call psrr shortcut when disabled")),
+                same_voltage_bus_limits=MagicMock(side_effect=AssertionError("should not call bus shortcut when disabled")),
                 _call_synthesis=MagicMock(return_value=("IDD1 典型 1.87 mA [NSI822x_Datasheet.pdf, P.8]。", 10, 5)),
             ):
                 res = answer_v3(

@@ -149,6 +149,7 @@ def verify_answer(
     unrequested_power_ranking: bool = False,
     review_limit: bool = False,
     truncated: bool = False,
+    query: str = "",
 ) -> Dict[str, object]:
     """
     校验生成回答中的出处引用与完整料号实体：
@@ -252,6 +253,36 @@ def verify_answer(
                     and re.search(r"曲线|趋势估算|估读|典型值", claim)):
                 warnings.append("同一结论将曲线或典型估值用作验收保证值。请删除推算上限并说明手册证据的适用范围。")
                 break
+        # 通用动态频率/速率守卫：提问指定开关频率/速率且回答正向宣称数值保证上限时，
+        # 证据表中必须存在覆盖该频率/速率条件的 Max 保证行，防止以静态/DC 最大值冒充动态工作电流上限。
+        freq_matches = re.findall(r"\b(\d+(?:\.\d+)?)\s*(kHz|MHz|Mbps)\b", query or "", re.I)
+        if freq_matches and evidence_text:
+            affirmative_limit = False
+            for clause in re.split(r"[。！？；;\n]", answer or ""):
+                if (re.search(r"保证(?:的)?(?:上限|最大值)|验收(?:标准|上限|限值)", clause)
+                        and re.search(r"(?:为|是|取|设为|定为|[:：])\s*[*`]*\d+(?:\.\d+)?", clause)
+                        and not _NEGATED_SAFETY_RE.search(clause)
+                        and not re.search(r"未给出|没有|缺少|无(?:法|明确)|不(?:能|可|足以)", clause)):
+                    affirmative_limit = True
+                    break
+            if affirmative_limit:
+                ev_lines = [ln for ln in (evidence_text or "").splitlines() if ln.strip()]
+                missing_freqs = []
+                for num_s, unit_s in freq_matches:
+                    freq_re = re.compile(rf"\b{re.escape(num_s)}\s*{re.escape(unit_s)}\b", re.I)
+                    has_max_at_freq = any(
+                        freq_re.search(ln)
+                        and re.search(r"\bmax\s*=\s*[-+]?\d", ln, re.I)
+                        and not re.search(r"figure\s*\d|图\s*\d|typical\s+(?:performance\s+)?characteristics", ln, re.I)
+                        for ln in ev_lines
+                    )
+                    if not has_max_at_freq:
+                        missing_freqs.append(f"{num_s} {unit_s}")
+                if missing_freqs:
+                    warnings.append(
+                        f"提问指定了动态频率/速率工况（{'、'.join(missing_freqs)}），但检索证据中的保证值表行未覆盖该频率条件"
+                        "（严禁以静态/DC 最大值冒充动态工作电流保证上限）。请明确说明手册未给出该工况的保证上限。"
+                    )
     is_truncated = bool(truncated or _looks_truncated(answer or ""))
     if is_truncated:
         warnings.append("回答在输出中途被长度上限截断，请精简冗余表述并完整输出结论与表格。")
