@@ -420,7 +420,7 @@ def execute_readonly_query(
         raise FileNotFoundError(f"数据库文件不存在: {db_path}")
 
     safe_limit = max(1, int(max_rows))
-    uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
+    uri = db_path.resolve().as_uri() + "?mode=ro"
     with sqlite3.connect(uri, uri=True) as conn:
         conn.row_factory = sqlite3.Row
         cursor = conn.execute(safe_sql, params or ())
@@ -442,7 +442,7 @@ def resolve_variant_specs(
     if not Path(db_path).exists():
         return []
 
-    uri = f"file:{Path(db_path).resolve().as_posix()}?mode=ro"
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     with sqlite3.connect(uri, uri=True) as conn:
         conn.row_factory = sqlite3.Row
         var_row = conn.execute(

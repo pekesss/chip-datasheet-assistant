@@ -65,6 +65,13 @@ def apply_reviewed_specs(conn, doc_id, digest):
             ("NSI8240",1,3.56,5.34), ("NSI8240",2,4.26,6.68),
             ("NSI8241",1,3.74,5.61), ("NSI8241",2,4.09,6.135),
         ]:
+            symbol = f"IDD{side}(10M)"
+            parsed = conn.execute("""
+                SELECT 1 FROM spec_parameters WHERE doc_id=? AND scope_value=? AND source_page=6
+                AND param_symbol=? AND typ_raw=? AND max_raw=? AND source_quote LIKE '% Min=% Typ=% Max=%'
+            """, (doc_id, model, symbol, typ, maximum)).fetchone()
+            if parsed:
+                continue
             conn.execute("""
                 DELETE FROM spec_parameters WHERE doc_id=? AND scope_value=? AND source_page=6
                 AND param_symbol IN (?,?)

@@ -113,7 +113,9 @@ def ingest_single_pdf(
         if lt.section_bucket == "ORDERING_INFO":
             print(f"  [{lt.table_id}] skip (ORDERING_INFO)", flush=True)
             return ("skip", [], 0, 0, True)
-        specs, pt, ct, cached = extract_specs_from_table(client, doc_id, lt)
+        specs, pt, ct, cached = extract_specs_from_table(
+            client, doc_id, lt, pdf_path=pdf_path, variants=variants, strict_column_check=False
+        )
         print(
             f"  [{lt.table_id}] specs={len(specs)} cache={cached} ({time.perf_counter() - t_tbl:.1f}s)",
             flush=True,

@@ -469,7 +469,7 @@ def _clean_generated_sql(raw_text: str) -> str:
 
 def _load_screening_tables(conn, db_path, allowed_doc_ids):
     """筛选查询使用独立的内存库，只包含获准文档与非极限规格。"""
-    conn.execute("ATTACH DATABASE ? AS source", ("file:" + Path(db_path).resolve().as_posix() + "?mode=ro",))
+    conn.execute("ATTACH DATABASE ? AS source", (Path(db_path).resolve().as_uri() + "?mode=ro",))
     where = "1"
     params = ()
     if allowed_doc_ids is not None:

@@ -126,7 +126,7 @@ def export_sample_data(
     if not LATEST_SUMMARY_PATH.exists():
         raise FileNotFoundError(f"评测汇总不存在: {LATEST_SUMMARY_PATH}")
 
-    uri = f"file:{Path(db_path).resolve().as_posix()}?mode=ro"
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     with sqlite3.connect(uri, uri=True) as conn:
         conn.row_factory = sqlite3.Row
 

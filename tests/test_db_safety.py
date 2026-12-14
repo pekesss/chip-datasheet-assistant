@@ -25,6 +25,11 @@ from src.schemas import SpecParameter
 class TestDbSafety(unittest.TestCase):
     """四层数据库读写、继承合并、Abs Max 隔离与 SQL 安全测试。"""
 
+    def test_readonly_database_path_with_uri_characters(self):
+        path = self.db_path.with_name("review #1%20.db")
+        self.db_path.rename(path)
+        self.assertTrue(execute_readonly_query(path, "SELECT doc_id FROM documents"))
+
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmpdir.name) / "test_chips.db"

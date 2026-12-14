@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -12,6 +13,8 @@ from openai import OpenAI
 from pydantic import ValidationError
 
 from src.config import LLM_BASE_URL, LLM_MODEL, PROCESSED_DIR
+from src.current_tables import read_supply_current_table, read_switching_table
+from src.regulatory_tables import read_regulatory_matrix
 from src.schemas import (
     DocumentMeta,
     PartVariant,
@@ -86,14 +89,32 @@ def _is_group_banner_tr(tr: Any) -> bool:
     return colspan >= 3 or len(cells) == 1
 
 
-def _row_has_rowspan(tr: Any) -> bool:
-    for cell in tr.find_all(["td", "th"], recursive=False):
-        try:
-            if int(cell.get("rowspan") or 1) > 1:
-                return True
-        except (TypeError, ValueError):
-            continue
-    return False
+def _expand_rowspans(trs):
+    """Materialize cells while their originating rows are still present."""
+    active = {}
+    for row_no, tr in enumerate(trs):
+        cells = tr.find_all(["td", "th"], recursive=False)
+        tr.clear()
+        col = 0
+        for cell in cells:
+            while col in active:
+                template, last_row, width = active[col]
+                tr.append(deepcopy(template))
+                if row_no == last_row:
+                    del active[col]
+                col += width
+            width = max(1, int(cell.get("colspan") or 1))
+            height = max(1, int(cell.attrs.pop("rowspan", 1)))
+            if height > 1:
+                active[col] = (deepcopy(cell), row_no + height - 1, width)
+            tr.append(cell)
+            col += width
+        while col in active:
+            template, last_row, width = active[col]
+            tr.append(deepcopy(template))
+            if row_no == last_row:
+                del active[col]
+            col += width
 
 
 def _is_repeated_header_tr(tr: Any, header_texts: List[str]) -> bool:
@@ -102,7 +123,7 @@ def _is_repeated_header_tr(tr: Any, header_texts: List[str]) -> bool:
 
 
 def split_html_fragments_into_chunks(
-    html_fragments: List[str], max_rows: int = 10
+    html_fragments: List[str], max_rows: int = 10, pages: Optional[List[int]] = None
 ) -> List[str]:
     """
     将原始 HTML 表格片段按行分块，避免超长表超出单次 max_tokens 引发 JSON 截断。
@@ -137,20 +158,23 @@ def split_html_fragments_into_chunks(
     if non_header_count == 0:
         return []
 
-    if len(all_trs) <= 14:
+    if len(all_trs) <= 14 and not (pages and len(set(pages)) > 1):
         return ["\n".join(html_fragments)]
 
+    for trs in parsed_fragments:
+        _expand_rowspans(trs)
+
     header_html = "\n".join(str(tr) for tr in first_headers)
-    body_items: List[Tuple[str, bool, bool]] = []
+    body_items: List[Tuple[str, bool, Optional[int]]] = []
     for frag_idx, trs in enumerate(parsed_fragments):
         for idx, tr in enumerate(trs):
             if frag_idx == 0 and tr in first_headers:
                 continue
-            if frag_idx > 0 and (_is_header_tr(tr, idx) or _is_repeated_header_tr(tr, header_texts)):
+            if frag_idx > 0 and (_is_repeated_header_tr(tr, header_texts) or tr.find_parent("thead") is not None):
                 continue
             if not tr.get_text(" ", strip=True):
                 continue
-            body_items.append((str(tr), _is_group_banner_tr(tr), _row_has_rowspan(tr)))
+            body_items.append((str(tr), _is_group_banner_tr(tr), pages[frag_idx] if pages else None))
 
     if not body_items:
         return []
@@ -158,33 +182,26 @@ def split_html_fragments_into_chunks(
     chunks: List[str] = []
     curr_rows: List[str] = []
     active_banner: Optional[str] = None
-    chunk_banner_prefix: Optional[str] = None
-    in_rowspan = False
+    chunk_page = None
 
-    for row_html, is_banner, has_rowspan in body_items:
+    def finish_chunk():
+        page_attr = f' data-source-page="{chunk_page}"' if chunk_page is not None else ""
+        chunks.append(f"<table{page_attr}>\n{header_html}\n" + "\n".join(curr_rows) + "\n</table>")
+
+    for row_html, is_banner, page in body_items:
+        if curr_rows and (len(curr_rows) >= max_rows or page != chunk_page):
+            finish_chunk()
+            curr_rows = []
+        if not curr_rows:
+            chunk_page = page
+            if active_banner and not is_banner:
+                curr_rows.append(active_banner)
         if is_banner:
             active_banner = row_html
-        if has_rowspan:
-            in_rowspan = True
-        elif curr_rows and len(curr_rows) >= max_rows:
-            in_rowspan = False
-
-        if curr_rows and (
-            (not in_rowspan and len(curr_rows) >= max_rows)
-            or len(curr_rows) >= max_rows + 4
-        ):
-            prefix = f"{chunk_banner_prefix}\n" if chunk_banner_prefix else ""
-            chunks.append(f"<table>\n{header_html}\n{prefix}" + "\n".join(curr_rows) + "\n</table>")
-            curr_rows = []
-            chunk_banner_prefix = None if is_banner else active_banner
-            in_rowspan = has_rowspan
-
         curr_rows.append(row_html)
 
     if curr_rows:
-        prefix = f"{chunk_banner_prefix}\n" if chunk_banner_prefix else ""
-        chunks.append(f"<table>\n{header_html}\n{prefix}" + "\n".join(curr_rows) + "\n</table>")
-
+        finish_chunk()
     return chunks
 
 
@@ -538,7 +555,7 @@ def extract_pins_from_table(
     cache_dir: Path = DEFAULT_EXTRACT_CACHE_DIR,
 ) -> Tuple[List[PinDefinition], int, int, bool]:
     """从 PIN_CONFIG 原始 HTML 表格抽取按 sub_model 与 package_code 隔离的引脚定义。"""
-    chunks = split_html_fragments_into_chunks(logical_table.html_fragments, max_rows=6)
+    chunks = split_html_fragments_into_chunks(logical_table.html_fragments, max_rows=6, pages=logical_table.pages)
     if not chunks:
         return [], 0, 0, True
 
@@ -560,6 +577,8 @@ def extract_pins_from_table(
     all_from_cache = True
 
     for chunk_idx, chunk_html in enumerate(chunks):
+        page_tag = re.match(r'<table data-source-page="(\d+)">', chunk_html)
+        chunk_page = int(page_tag[1]) if page_tag else default_page
         aligned_view = render_aligned_table_text(chunk_html)
         user_prompt = (
             f"文档: {doc_id} | 章节: {logical_table.section_title} | 页码: {logical_table.pages}\n"
@@ -588,10 +607,7 @@ def extract_pins_from_table(
                 continue
             if pin_num in ("-", "—", "/", "N/A", "(empty)"):
                 continue
-            raw_pg = item.get("pg") if "pg" in item else item.get("source_page")
-            page_val = int(raw_pg or default_page)
-            if logical_table.pages and page_val not in logical_table.pages:
-                page_val = default_page
+            page_val = chunk_page
             sub_m = str(item.get("sm") or item.get("sub_model") or "ALL").strip()
             p_type = item.get("tp") if "tp" in item else item.get("pin_type")
             p_desc = item.get("d") if "d" in item else item.get("description")
@@ -621,9 +637,18 @@ def extract_specs_from_table(
     doc_id: str,
     logical_table: LogicalTable,
     cache_dir: Path = DEFAULT_EXTRACT_CACHE_DIR,
+    pdf_path: Optional[Path] = None,
+    variants: Optional[List[PartVariant]] = None,
+    strict_column_check: bool = True,
 ) -> Tuple[List[SpecParameter], int, int, bool]:
     """从电气/极限/推荐/热阻/安规/开关原始 HTML 表中抽取参数并用 Pint 归一化 SI 单位。"""
-    chunks = split_html_fragments_into_chunks(logical_table.html_fragments, max_rows=10)
+    if pdf_path is not None:
+        native_rows = (read_supply_current_table(pdf_path, logical_table)
+                       or read_switching_table(pdf_path, logical_table)
+                       or read_regulatory_matrix(pdf_path, logical_table, variants))
+        if native_rows:
+            return native_rows, 0, 0, False
+    chunks = split_html_fragments_into_chunks(logical_table.html_fragments, max_rows=10, pages=logical_table.pages)
     if not chunks:
         return [], 0, 0, True
 
@@ -658,13 +683,28 @@ def extract_specs_from_table(
     conf_map = {"h": "high", "m": "medium", "l": "low", "high": "high", "medium": "medium", "low": "low"}
 
     for chunk_idx, chunk_html in enumerate(chunks):
+        page_tag = re.match(r'<table data-source-page="(\d+)">', chunk_html)
+        chunk_page = int(page_tag[1]) if page_tag else default_page
         aligned_view = render_aligned_table_text(chunk_html)
+        shift_warnings: List[str] = []
+        for line in aligned_view.splitlines():
+            if re.search(r"\[(?:Min|Typ|Max)\.?=(?:[pnuµμmkM]?[AVWFΩs]|[kM]?Hz|dB|℃)\]", line):
+                if strict_column_check:
+                    raise ValueError(f"{doc_id} 第 {chunk_page} 页数值列出现单位，请复核原表：{line}")
+                shift_warnings.append(line)
+        shift_note = (
+            "\n注意：以下行存在 OCR 空白列左移（单位落入数值列），请结合物理语义还原 Min/Typ/Max 与 Unit，严禁把单位当数值：\n"
+            + "\n".join(shift_warnings[:6])
+            if shift_warnings
+            else ""
+        )
         user_prompt = (
             f"文档: {doc_id}\n"
             f"章节: {logical_table.section_title} (默认分类: {default_cat})\n"
             f"页码范围: {logical_table.pages}\n"
             f"全局默认工况: {logical_table.default_test_conditions or '无'}\n"
-            f"表底脚注映射: {json.dumps(logical_table.footnotes_map, ensure_ascii=False)}\n\n"
+            f"表底脚注映射: {json.dumps(logical_table.footnotes_map, ensure_ascii=False)}\n"
+            f"{shift_note}\n"
             f"=== 列对齐视图（权威列对应关系） ===\n{aligned_view}\n\n"
             f"=== 原始 HTML 表格 ===\n{chunk_html}"
         )
@@ -727,10 +767,7 @@ def extract_specs_from_table(
                     ensure_ascii=False,
                 )
 
-            raw_pg = item.get("pg") if "pg" in item else item.get("source_page")
-            page_val = int(raw_pg or default_page)
-            if logical_table.pages and page_val not in logical_table.pages:
-                page_val = default_page
+            page_val = chunk_page
 
             param_sym = item.get("sym") if "sym" in item else item.get("param_symbol")
             param_name = str(
