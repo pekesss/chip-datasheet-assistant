@@ -1,5 +1,7 @@
 # 芯片 Datasheet 智能解析与选型助手（Chip Datasheet Assistant）
 
+> 🌐 **在线免密体验（Live Demo）**：https://chip-datasheet-assistant.streamlit.app/ （无需 API Key，可直接体验 77 颗料号多维筛选、跨型号参数对比矩阵与高风险选型问答示例）
+
 面向半导体行业 FAE（现场应用工程师）与硬件研发选型场景的垂直领域 AI 工程项目：**“离线四层结构化入库（SQLite + ChromaDB）+ 在线神经符号混合检索（Text-to-SQL + 混合检索 + 五道防幻觉护栏）”**。
 
 本项目基于 **纳芯微电子（NOVOSENSE）** 9 份官方公开数据手册（涵盖数字隔离器、隔离门极驱动器、隔离放大器、隔离 CAN 收发器与磁电流传感器，共 **77 颗可订购料号、1,557 条 SI 标准化规格参数、223 条原子引脚定义**）完成全流程构建，并通过 **20 题 / 80 条原子声明（Atomic Claims）跨模型家族盲审消融实验** 验证闭环效果。
