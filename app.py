@@ -10,7 +10,7 @@ import pandas as pd
 import pymupdf
 import streamlit as st
 
-from src.fae import resolve_followup, format_brief
+from src.fae import budget_evidence, evidence_status, resolve_followup, format_brief
 from src.access_control import (
     DOC_POLICY_PATH,
     VALID_LEVELS,
@@ -39,6 +39,7 @@ from src.query_logger import QUERY_LOG_PATH, append_query_log, load_query_logs, 
 from src.retriever import query_assistant
 from src.ui_theme import (
     inject_apple_css,
+    render_chat_welcome,
     render_portal_hero,
     render_safety_margin_notice,
     render_section_header,
@@ -265,13 +266,65 @@ def _resolve_secret_admin_password() -> Optional[str]:
     return None
 
 
+def _render_sources_expander(sources: List[Dict[str, Any]], key_prefix: str) -> None:
+    if not sources:
+        return
+    with st.expander("原文页码溯源与 PDF 原页核验", expanded=False):
+        page_choices: List[tuple] = []
+        for src in sources:
+            doc_name = str(src.get("doc") or "")
+            pages = src.get("pages") or []
+            st.markdown(f"- `{doc_name}`：" + ", ".join(f"P.{p}" for p in pages))
+            for p in pages:
+                page_choices.append((doc_name, int(p)))
+
+        if page_choices:
+            has_local_pdfs = any((DATASHEETS_DIR / d).exists() for d, _ in page_choices)
+            if has_local_pdfs:
+                selected_ref = st.selectbox(
+                    "选择引用页查看高清原件",
+                    options=page_choices,
+                    format_func=lambda pair: f"{pair[0]} — 第 {pair[1]} 页",
+                    key=f"{key_prefix}_pdf_preview_sel",
+                )
+                if selected_ref:
+                    png_bytes = render_pdf_page_png(selected_ref[0], selected_ref[1])
+                    if png_bytes:
+                        st.image(
+                            png_bytes,
+                            caption=f"{selected_ref[0]} · 第 {selected_ref[1]} 页",
+                            width="stretch",
+                        )
+                    else:
+                        st.caption("该引用页暂无法渲染（页码超出或原文件未就绪）。")
+            else:
+                st.caption("提示：当前云端演示环境未分发原厂 PDF，保留精确 `[文件名, P.X]` 页码溯源；本地部署可直接预览高清原页。")
+
+
+def _build_safety_card_df(safety_card: List[Dict[str, Any]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "文档": r.get("doc_id"),
+                "类别": r.get("spec_category"),
+                "适用范围": r.get("scope_value"),
+                "符号": r.get("param_symbol") or "-",
+                "标准参数名": r.get("param_name_std"),
+                "规格范围": format_spec_value(r),
+                "页码": f"P.{r.get('source_page')}",
+            }
+            for r in safety_card
+        ]
+    )
+
+
 def _render_query_result(
     res: Dict[str, Any],
     show_debug_panels: bool = False,
     key_prefix: str = "res",
 ) -> None:
     verifier = res.get("verifier") or {}
-    ver_passed = verifier.get("passed", True)
+    ver_passed = verifier.get("passed") is True
 
     if res.get("route") == "rbac_blocked":
         st.error(res.get("answer") or "访问受限")
@@ -282,7 +335,7 @@ def _render_query_result(
 
     with st.container(border=True):
         pills = [
-            ("Verifier 核验通过" if ver_passed else "Verifier 存在提示", "green" if ver_passed else "amber"),
+            (evidence_status(res), "green" if ver_passed else "amber"),
             (f"路由 · {str(res.get('route', 'hybrid')).upper()}", "blue"),
             (f"耗时 {res.get('elapsed_sec', 0.0):.2f}s", "gray"),
         ]
@@ -292,54 +345,9 @@ def _render_query_result(
         safety_card = res.get("safety_margin_card") or []
         if safety_card:
             render_safety_margin_notice()
-            card_df = pd.DataFrame(
-                [
-                    {
-                        "文档": r.get("doc_id"),
-                        "类别": r.get("spec_category"),
-                        "适用范围": r.get("scope_value"),
-                        "符号": r.get("param_symbol") or "-",
-                        "标准参数名": r.get("param_name_std"),
-                        "规格范围": format_spec_value(r),
-                        "页码": f"P.{r.get('source_page')}",
-                    }
-                    for r in safety_card
-                ]
-            )
-            st.dataframe(card_df, width="stretch", hide_index=True)
+            st.dataframe(_build_safety_card_df(safety_card), width="stretch", hide_index=True)
 
-    sources = res.get("sources") or []
-    if sources:
-        with st.expander("原文页码溯源与 PDF 原页核验", expanded=False):
-            page_choices: List[tuple] = []
-            for src in sources:
-                doc_name = str(src.get("doc") or "")
-                pages = src.get("pages") or []
-                st.markdown(f"- `{doc_name}`：" + ", ".join(f"P.{p}" for p in pages))
-                for p in pages:
-                    page_choices.append((doc_name, int(p)))
-
-            if page_choices:
-                has_local_pdfs = any((DATASHEETS_DIR / d).exists() for d, _ in page_choices)
-                if has_local_pdfs:
-                    selected_ref = st.selectbox(
-                        "选择引用页查看高清原件",
-                        options=page_choices,
-                        format_func=lambda pair: f"{pair[0]} — 第 {pair[1]} 页",
-                        key=f"{key_prefix}_pdf_preview_sel",
-                    )
-                    if selected_ref:
-                        png_bytes = render_pdf_page_png(selected_ref[0], selected_ref[1])
-                        if png_bytes:
-                            st.image(
-                                png_bytes,
-                                caption=f"{selected_ref[0]} · 第 {selected_ref[1]} 页",
-                                width="stretch",
-                            )
-                        else:
-                            st.caption("该引用页暂无法渲染（页码超出或原文件未就绪）。")
-                else:
-                    st.caption("提示：当前云端演示环境未分发原厂 PDF，保留精确 `[文件名, P.X]` 页码溯源；本地部署可直接预览高清原页。")
+    _render_sources_expander(res.get("sources") or [], key_prefix=key_prefix)
 
     if show_debug_panels:
         if res.get("sql"):
@@ -353,6 +361,81 @@ def _render_query_result(
             if res.get("sql"):
                 st.code(res["sql"], language="sql")
             st.json(verifier)
+
+
+def _render_assistant_message(res: Dict[str, Any], question: str, msg_idx: int) -> None:
+    """在 AI 对话气泡内部渲染单轮检索结果、安全裕量卡片、PDF 溯源与紧凑操作栏。"""
+    route = res.get("route")
+    if route == "rbac_blocked":
+        st.error(res.get("answer") or "访问受限")
+        return
+    if route == "clarification":
+        st.info(res.get("answer") or "请补充查询条件。")
+        return
+
+    verifier = res.get("verifier") or {}
+    ver_passed = verifier.get("passed") is True
+    pills = [
+        (evidence_status(res), "green" if ver_passed else "amber"),
+        (f"路由 · {str(route or 'hybrid').upper()}", "blue"),
+        (f"耗时 {res.get('elapsed_sec', 0.0):.2f}s", "gray"),
+    ]
+    render_status_pills(pills)
+    st.markdown(res.get("answer") or "未生成有效回答。")
+
+    safety_card = res.get("safety_margin_card") or []
+    if safety_card:
+        render_safety_margin_notice()
+        with st.expander(f"查看绝对最大额定值明细（{len(safety_card)} 项，不可作为连续工作条件）", expanded=False):
+            st.dataframe(_build_safety_card_df(safety_card), width="stretch", hide_index=True)
+
+    _render_sources_expander(res.get("sources") or [], key_prefix=f"chat_msg_{msg_idx}")
+
+    with st.expander("技术核验明细（只读 SQL / Verifier）", expanded=False):
+        if res.get("sql"):
+            st.code(res["sql"], language="sql")
+        for quote in budget_evidence(res):
+            st.text(quote)
+        st.json(verifier)
+
+    can_brief = bool(res.get("sources") and ver_passed)
+    trace_id = res.get("trace_id")
+    if can_brief or trace_id:
+        fb_map = st.session_state.setdefault("user_feedback_map", {})
+        c_brief, c_up, c_down, _ = st.columns([1.45, 0.85, 0.90, 2.0])
+        if can_brief:
+            c_brief.download_button(
+                label="导出 FAE 简报",
+                data=format_brief(question, res),
+                file_name="FAE选型评估简报.md",
+                mime="text/markdown",
+                key=f"chat_dl_brief_{msg_idx}",
+                width="stretch",
+            )
+        if trace_id:
+            if c_up.button("👍 准确", key=f"chat_fb_up_{msg_idx}_{trace_id}", width="stretch"):
+                if record_feedback(trace_id, "up", ""):
+                    fb_map[trace_id] = ("up", "")
+                    st.session_state.pop(f"chat_fb_open_{msg_idx}", None)
+            if c_down.button("👎 反馈", key=f"chat_fb_down_{msg_idx}_{trace_id}", width="stretch"):
+                st.session_state[f"chat_fb_open_{msg_idx}"] = True
+
+            if st.session_state.get(f"chat_fb_open_{msg_idx}"):
+                n_col, b_col = st.columns([3.2, 1.0])
+                note = n_col.text_input(
+                    "反馈备注",
+                    key=f"chat_fb_note_{msg_idx}_{trace_id}",
+                    placeholder="觉得哪里有遗漏或数值偏差？可选填备注",
+                    label_visibility="collapsed",
+                )
+                if b_col.button("提交反馈", key=f"chat_fb_submit_{msg_idx}_{trace_id}", width="stretch"):
+                    if record_feedback(trace_id, "down", note):
+                        fb_map[trace_id] = ("down", note)
+                        st.session_state.pop(f"chat_fb_open_{msg_idx}", None)
+
+            saved_fb = fb_map.get(trace_id)
+            if saved_fb:
+                st.caption("已记录认可反馈，感谢使用。" if saved_fb[0] == "up" else "已记录至后台 Bad Case 队列，感谢反馈。")
 
 
 def _render_variant_matrix_panel(
@@ -505,163 +588,157 @@ def _render_user_portal(
     variants_catalog: List[Dict[str, Any]],
     sample_bundle: Dict[str, Any],
     presets: List[Dict[str, Any]],
+    active_view: str = "chat",
 ) -> None:
-    render_portal_hero(
-        eyebrow="HARDWARE ENGINEER WORKSPACE",
-        title="芯片 Datasheet 智能选型与规格核验",
-        subtitle="结构化精确筛选 · 安全裕量隔离 · 原版 PDF 页码即时核对",
-        status_text="实时引擎在线" if live_ready else "云端免密演示",
-        status_tone="green" if live_ready else "blue",
-        dark=False,
+    if active_view == "matrix":
+        render_portal_hero(
+            eyebrow="HARDWARE ENGINEER WORKSPACE",
+            title="多型号参数横向对比矩阵",
+            subtitle="按 MPN > SUB_MODEL / PACKAGE > FAMILY 层级消解合并，默认隔离绝对极限值",
+            status_text="实时引擎在线" if live_ready else "云端免密演示",
+            status_tone="green" if live_ready else "blue",
+            dark=False,
+        )
+        _render_variant_matrix_panel(variants_catalog, sample_bundle, sqlite_ready, allowed_doc_ids)
+        return
+
+    messages = st.session_state.setdefault("user_chat_messages", [])
+    typed_prompt = st.chat_input(
+        "输入芯片型号、选型条件或继续追问（Enter 发送，Shift+Enter 换行）…",
+        key="user_chat_input",
     )
+    pending_prompt = st.session_state.pop("user_pending_prompt", "")
+    incoming_prompt = (typed_prompt or pending_prompt or "").strip()
 
-    tab_qa, tab_matrix = st.tabs(["智能选型与问答", "多型号参数矩阵"])
+    if not messages and not incoming_prompt:
+        render_chat_welcome(live_ready)
+        if presets:
+            st.caption("典型高风险场景快捷体验（点击即发送）")
+            shown = presets[:4]
+            for row_start in range(0, len(shown), 2):
+                cols = st.columns(2)
+                for offset, preset in enumerate(shown[row_start : row_start + 2]):
+                    q_preview = preset["question"].strip()
+                    if len(q_preview) > 52:
+                        q_preview = q_preview[:50] + "…"
+                    btn_text = f"**{preset['category']}**\n\n{q_preview}"
+                    if cols[offset].button(
+                        btn_text,
+                        key=f"user_preset_{preset['question_id']}",
+                        width="stretch",
+                    ):
+                        st.session_state["user_pending_prompt"] = preset["question"]
+                        st.rerun()
+        return
 
-    with tab_qa:
-        with st.container(border=True):
-            render_section_header(
-                "ASK AI ASSISTANT",
-                "自然语言技术检索",
-                "输入选型约束、封装差异或极限工况问题，系统将自动检索并核对原文出处",
-            )
-            query_text = st.text_area(
-                "工程提问输入框",
-                key="user_qa_input",
-                height=88,
-                label_visibility="collapsed",
-                placeholder="例如：NSI8220 数字隔离器能否长期工作在 6.0V？或对比 NSI6602 SOP16 与 SOW16 的耐压与热阻差异。",
-            )
-            act_l, act_r, _ = st.columns([1.2, 0.9, 3.2])
-            ask_clicked = act_l.button("开始查询", type="primary", key="user_ask_btn", width="stretch")
-            if act_r.button("清空", key="user_clear_btn", width="stretch"):
-                st.session_state.pop("user_history", None)
-                st.session_state.pop("user_live_result", None)
-                st.session_state.pop("user_active_preset", None)
-
-            if presets:
-                st.caption("典型高风险场景快捷体验")
-                p_cols = st.columns(len(presets))
-                for idx, preset in enumerate(presets):
-                    btn_lbl = preset["category"][:7]
-                    if p_cols[idx].button(btn_lbl, key=f"user_preset_{preset['question_id']}", width="stretch"):
-                        st.session_state["user_qa_input"] = preset["question"]
-                        st.session_state["user_active_preset"] = preset["question_id"]
-
-        if ask_clicked:
-            q_str = query_text.strip()
-            if not q_str:
-                st.warning("请先输入或选择一条工程问题。")
-            else:
-                ok_rate, updated_ts = check_rate_limit(
-                    st.session_state.get("rate_limit_ts", []),
-                    max_per_minute=12,
+    for idx, msg in enumerate(messages):
+        if msg.get("role") == "user":
+            with st.chat_message("user", avatar="👤"):
+                st.markdown(msg.get("content") or "")
+                if msg.get("resolved_note"):
+                    st.caption(msg["resolved_note"])
+        else:
+            with st.chat_message("assistant", avatar="⚡"):
+                _render_assistant_message(
+                    msg.get("result") or {},
+                    msg.get("question") or "",
+                    msg_idx=idx,
                 )
-                st.session_state["rate_limit_ts"] = updated_ts
-                if not ok_rate:
-                    st.error("请求过于频繁（单会话限制 12 次/分钟），请稍候再试。")
-                elif live_ready:
-                    history = st.session_state.get("user_history", [])
-                    previous = st.session_state.get("user_live_result") or {}
-                    pending = previous.get("pending_operating_inputs") or []
-                    if pending:
-                        history = [previous["question"]]
-                    resolved = resolve_followup(q_str, history, pending)
-                    with st.status("开始查询", expanded=True) as status:
-                        draft = st.empty()
-                        try:
-                            res = query_assistant(
-                                resolved,
-                                on_stage=lambda stage: status.update(label=stage),
-                                on_text=draft.markdown,
-                                db_path=SQLITE_DB_PATH,
-                                version="V3",
-                                api_key=effective_key,
-                                chroma_dir=CHROMA_PERSIST_DIR,
-                                allowed_doc_ids=allowed_doc_ids,
-                            )
-                            draft.empty()
-                            status.update(label="查询结束", expanded=False)
-                            res["question"] = resolved
-                            if res.get("sources"):
-                                st.session_state["user_history"] = (history + [resolved])[-3:]
-                            res["trace_id"] = append_query_log(resolved, res, user_role=user_role)
-                            st.session_state["user_live_result"] = res
-                            st.session_state.pop("user_active_preset", None)
-                            st.session_state.pop("user_feedback_saved", None)
-                        except Exception as exc:
-                            draft.empty()
-                            status.update(label="查询失败", state="error")
-                            st.error(f"在线服务暂不可用：{exc}")
-                else:
-                    matched_preset = next((p for p in presets if p["question"].strip() == q_str), None)
-                    if matched_preset:
-                        st.session_state["user_active_preset"] = matched_preset["question_id"]
-                        st.session_state.pop("user_live_result", None)
-                    else:
-                        st.info("当前处于云端零密钥演示模式，请点击上方场景快捷按钮查看真实 V3.1 输出，或联系管理员在后台配置密钥。")
 
-        if st.session_state.get("user_live_result"):
-            live_res = st.session_state["user_live_result"]
-            _render_query_result(live_res, show_debug_panels=False, key_prefix="user_live")
+    if incoming_prompt:
+        ok_rate, updated_ts = check_rate_limit(
+            st.session_state.get("rate_limit_ts", []),
+            max_per_minute=12,
+        )
+        st.session_state["rate_limit_ts"] = updated_ts
+        if not ok_rate:
+            st.error("请求过于频繁（单会话限制 12 次/分钟），请稍候再试。")
+            return
 
-            if live_res.get("sources") and live_res.get("verifier", {}).get("passed"):
-                st.download_button("导出 FAE 评估简报（Markdown）",
-                                   format_brief(live_res.get("question", ""), live_res),
-                                   file_name="FAE选型评估简报.md", mime="text/markdown")
-            trace_id = live_res.get("trace_id")
-            if trace_id:
-                with st.container(border=True):
-                    fb1, fb2, fb3 = st.columns([2.4, 0.85, 0.95])
-                    fb_note = fb1.text_input(
-                        "结果反馈备注",
-                        key=f"user_fb_note_{trace_id}",
-                        placeholder="觉得哪里有帮助或存在遗漏？可选填备注",
-                        label_visibility="collapsed",
+        if live_ready:
+            history = st.session_state.get("user_history", [])
+            previous = st.session_state.get("user_live_result") or {}
+            pending = previous.get("pending_operating_inputs") or []
+            if pending:
+                history = [previous["question"]]
+            resolved = resolve_followup(incoming_prompt, history, pending)
+            resolved_note = "已自动关联上一轮芯片与工况上下文" if resolved != incoming_prompt else ""
+
+            with st.chat_message("user", avatar="👤"):
+                st.markdown(incoming_prompt)
+                if resolved_note:
+                    st.caption(resolved_note)
+
+            with st.chat_message("assistant", avatar="⚡"):
+                status = st.status("正在解析型号与工况…", expanded=True)
+                draft = st.empty()
+                try:
+                    res = query_assistant(
+                        resolved,
+                        on_stage=lambda stage: status.update(label=stage),
+                        on_text=draft.markdown,
+                        db_path=SQLITE_DB_PATH,
+                        version="V3",
+                        api_key=effective_key,
+                        chroma_dir=CHROMA_PERSIST_DIR,
+                        allowed_doc_ids=allowed_doc_ids,
                     )
-                    if fb2.button("👍 准确", key=f"user_fb_up_{trace_id}", width="stretch"):
-                        if record_feedback(trace_id, "up", fb_note):
-                            st.session_state["user_feedback_saved"] = (trace_id, "up")
-                    if fb3.button("👎 反馈问题", key=f"user_fb_down_{trace_id}", width="stretch"):
-                        if record_feedback(trace_id, "down", fb_note):
-                            st.session_state["user_feedback_saved"] = (trace_id, "down")
-                    saved = st.session_state.get("user_feedback_saved")
-                    if saved and saved[0] == trace_id:
-                        st.success("已记录至后台 Bad Case 队列，感谢反馈。" if saved[1] == "down" else "已记录认可反馈，感谢使用。")
-
-        elif st.session_state.get("user_active_preset") or (presets and not live_ready):
-            qid = st.session_state.get("user_active_preset") or presets[0]["question_id"]
-            chosen = next((p for p in presets if p["question_id"] == qid), None)
-            if chosen:
-                v3_rec = chosen.get("versions", {}).get("V3", {})
-                allowed_set = set(allowed_doc_ids)
-                cited_docs = {
-                    Path(str(s.get("doc") or "")).stem
-                    for s in (v3_rec.get("sources") or [])
-                }
-                if cited_docs and not cited_docs.issubset(allowed_set):
-                    st.error(f"访问受限（RBAC 拦截）：示例 `{qid}` 引用了当前设置为 `INTERNAL` 的内部手册，访客权限不可查看。")
-                else:
-                    render_section_header("SHOWCASE EXAMPLE", f"场景示例 · {chosen['category']}", chosen["question"])
-                    _render_query_result(
-                        {
+                    draft.empty()
+                    status.update(label="检索与核验完成", state="complete", expanded=False)
+                    res["question"] = resolved
+                    if res.get("sources") or res.get("current_budget"):
+                        st.session_state["user_history"] = (history + [resolved])[-3:]
+                    res["trace_id"] = append_query_log(resolved, res, user_role=user_role)
+                    st.session_state["user_live_result"] = res
+                    messages.append({"role": "user", "content": incoming_prompt, "resolved_note": resolved_note})
+                    messages.append({"role": "assistant", "question": resolved, "result": res})
+                    _render_assistant_message(res, resolved, msg_idx=len(messages) - 1)
+                except Exception as exc:
+                    draft.empty()
+                    status.update(label="查询失败", state="error")
+                    st.error(f"在线服务暂不可用：{exc}")
+        else:
+            with st.chat_message("user", avatar="👤"):
+                st.markdown(incoming_prompt)
+            matched_preset = next((p for p in presets if p["question"].strip() == incoming_prompt), None)
+            with st.chat_message("assistant", avatar="⚡"):
+                if matched_preset:
+                    v3_rec = matched_preset.get("versions", {}).get("V3", {})
+                    allowed_set = set(allowed_doc_ids)
+                    cited_docs = {
+                        Path(str(s.get("doc") or "")).stem
+                        for s in (v3_rec.get("sources") or [])
+                    }
+                    if cited_docs and not cited_docs.issubset(allowed_set):
+                        demo_res = {
+                            "route": "rbac_blocked",
+                            "answer": f"访问受限（RBAC 拦截）：示例 `{matched_preset['question_id']}` 引用了当前设置为 `INTERNAL` 的内部手册，访客权限不可查看。",
+                        }
+                    else:
+                        demo_res = {
                             "version": "V3.1",
                             "route": "hybrid+sql",
                             "answer": v3_rec.get("answer", ""),
                             "sources": v3_rec.get("sources", []),
-                            "safety_margin_card": chosen.get("safety_margin_card", []),
+                            "safety_margin_card": matched_preset.get("safety_margin_card", []),
                             "verifier": {
                                 "passed": v3_rec.get("verifier_passed", True),
                                 "warnings": v3_rec.get("verifier_warnings", []),
                                 "grounded_citations": v3_rec.get("grounded_citations", []),
                             },
                             "elapsed_sec": v3_rec.get("elapsed_sec", 0.0),
-                        },
-                        show_debug_panels=False,
-                        key_prefix=f"user_preset_res_{qid}",
-                    )
-
-    with tab_matrix:
-        _render_variant_matrix_panel(variants_catalog, sample_bundle, sqlite_ready, allowed_doc_ids)
+                        }
+                    messages.append({"role": "user", "content": incoming_prompt})
+                    messages.append({"role": "assistant", "question": incoming_prompt, "result": demo_res})
+                    _render_assistant_message(demo_res, incoming_prompt, msg_idx=len(messages) - 1)
+                else:
+                    guide_res = {
+                        "route": "clarification",
+                        "answer": "当前处于云端零密钥演示模式，请点击欢迎页推荐场景体验预设案例，或由管理员在后台配置密钥启用实时问答。",
+                    }
+                    messages.append({"role": "user", "content": incoming_prompt})
+                    messages.append({"role": "assistant", "question": incoming_prompt, "result": guide_res})
+                    _render_assistant_message(guide_res, incoming_prompt, msg_idx=len(messages) - 1)
 
 
 def _render_admin_console(
@@ -979,7 +1056,15 @@ def main() -> None:
     allowed_doc_ids = filter_allowed_doc_ids(all_doc_ids, role=user_role, policies=doc_policies)
     visibility = (user_role, tuple(sorted(allowed_doc_ids)))
     if st.session_state.get("user_visibility") != visibility:
-        for key in ("user_history", "user_live_result", "user_active_preset", "user_qa_input"):
+        for key in (
+            "user_history",
+            "user_live_result",
+            "user_active_preset",
+            "user_qa_input",
+            "user_chat_messages",
+            "user_pending_prompt",
+            "user_feedback_map",
+        ):
             st.session_state.pop(key, None)
         st.session_state["user_visibility"] = visibility
     allowed_set = set(allowed_doc_ids)
@@ -1010,6 +1095,27 @@ def main() -> None:
                 key="sidebar_portal_switch",
             )
             st.session_state["portal_mode"] = mode_pick
+
+        if st.session_state["portal_mode"] == "user" or user_role != "admin":
+            if st.button("＋ 新建对话", type="primary", key="sidebar_new_chat_btn", width="stretch"):
+                for key in (
+                    "user_chat_messages",
+                    "user_history",
+                    "user_live_result",
+                    "user_pending_prompt",
+                    "user_active_preset",
+                    "user_feedback_map",
+                ):
+                    st.session_state.pop(key, None)
+                st.session_state["user_nav_view"] = "chat"
+                st.rerun()
+
+            st.radio(
+                "工作台视图",
+                options=["chat", "matrix"],
+                format_func=lambda v: "💬 智能选型对话" if v == "chat" else "📊 多型号参数矩阵",
+                key="user_nav_view",
+            )
 
         with st.expander("账号与权限切换", expanded=(user_role == "guest")):
             if user_role == "guest":
@@ -1061,6 +1167,7 @@ def main() -> None:
             variants_catalog=variants_catalog,
             sample_bundle=sample_bundle,
             presets=presets,
+            active_view=st.session_state.get("user_nav_view", "chat"),
         )
 
 

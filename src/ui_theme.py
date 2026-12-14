@@ -45,9 +45,9 @@ header[data-testid="stHeader"] {
 }
 
 .block-container {
-  max-width: 1220px !important;
-  padding-top: 2.2rem !important;
-  padding-bottom: 3rem !important;
+  max-width: 1120px !important;
+  padding-top: 1.6rem !important;
+  padding-bottom: 5.5rem !important;
 }
 
 section[data-testid="stSidebar"] {
@@ -372,6 +372,61 @@ section[data-testid="stSidebar"] .block-container {
   font-size: 0.80rem;
   color: #78350F;
 }
+
+/* 现代 AI 对话消息流与吸底输入框 */
+[data-testid="stChatMessage"] {
+  border-radius: 18px !important;
+  padding: 14px 18px !important;
+  margin-bottom: 10px !important;
+  line-height: 1.65 !important;
+  background: var(--apple-surface) !important;
+  border: 1px solid var(--apple-border) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03) !important;
+}
+
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+  background: #EAF3FF !important;
+  border: 1px solid rgba(0, 113, 227, 0.14) !important;
+  box-shadow: none !important;
+}
+
+[data-testid="stChatInput"] {
+  border-radius: 24px !important;
+  border: 1px solid rgba(0, 0, 0, 0.12) !important;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08) !important;
+  background: #FFFFFF !important;
+}
+
+[data-testid="stChatInput"]:focus-within {
+  border-color: rgba(0, 113, 227, 0.45) !important;
+  box-shadow: 0 4px 22px rgba(0, 113, 227, 0.16) !important;
+}
+
+.ai-welcome-box {
+  max-width: 720px;
+  margin: 1.2rem auto 1.4rem auto;
+  padding: 26px 28px 22px 28px;
+  text-align: center;
+  background: linear-gradient(135deg, #FFFFFF 0%, #F7FAFF 100%);
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 22px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.035);
+}
+
+.ai-welcome-title {
+  font-size: 1.62rem;
+  font-weight: 700;
+  color: #1D1D1F;
+  letter-spacing: -0.02em;
+  margin: 6px 0 8px 0;
+}
+
+.ai-welcome-sub {
+  font-size: 0.92rem;
+  color: #6E6E73;
+  line-height: 1.55;
+  margin: 0 0 14px 0;
+}
 </style>
 """
 
@@ -470,6 +525,25 @@ def render_safety_margin_notice() -> None:
     <div class="apple-safety-callout">
       <div class="apple-safety-title">设计安全裕量告警 · ABSOLUTE_MAX_RATING 物理隔离</div>
       <div class="apple-safety-desc">以下参数属于绝对最大额定耐受边界，严禁当作芯片长期稳定推荐工作条件使用。</div>
+    </div>
+    """
+    st.markdown(_flat_html(snippet), unsafe_allow_html=True)
+
+
+def render_chat_welcome(live_ready: bool) -> None:
+    """渲染居中 AI 对话欢迎区。"""
+    chip_cls = "apple-chip-green" if live_ready else "apple-chip-blue"
+    dot_cls = "apple-dot-green" if live_ready else "apple-dot-blue"
+    status_text = "实时 V3 引擎在线 · 支持流式多轮问答" if live_ready else "云端免密演示 · 可点击下方示例体验"
+    snippet = f"""
+    <div class="ai-welcome-box">
+      <div class="apple-eyebrow" style="color:#0071E3;">NOVOSENSE AI STUDIO</div>
+      <div class="ai-welcome-title">芯片 Datasheet 智能选型助手</div>
+      <p class="ai-welcome-sub">直接输入芯片型号、选型约束或继续追问，支持多轮上下文与原版 PDF 页码核验</p>
+      <div class="apple-status-chip {chip_cls}">
+        <span class="apple-dot {dot_cls}"></span>
+        <span>{html.escape(status_text)}</span>
+      </div>
     </div>
     """
     st.markdown(_flat_html(snippet), unsafe_allow_html=True)

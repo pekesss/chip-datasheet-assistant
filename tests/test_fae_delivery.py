@@ -13,7 +13,7 @@ from streamlit.testing.v1 import AppTest
 
 from src.config import SQLITE_DB_PATH
 from src.db import resolve_variant_specs, variant_pin_rows
-from src.operating_check import check_pin_load, exact_current_budget
+from src.operating_check import check_pin_load, current_budget_inputs, exact_current_budget
 from src.extractor import _to_float_or_none
 from src.fae import resolve_followup, format_brief
 from src.text2sql import _load_screening_tables
@@ -34,10 +34,84 @@ class TestFAEDelivery(unittest.TestCase):
         docs = ["NSI822x_Datasheet"]
         answer, pages = exact_current_budget(query, SQLITE_DB_PATH, docs)
         self.assertEqual(pages, {8})
-        self.assertIn("IDD1：典型 1.87 mA，最大 2.52 mA", answer)
-        self.assertIn("IDD2：典型 8.76 mA，最大 11.83 mA", answer)
+        self.assertIn("| IDD1(100M) | 1.87 | 2.52 |", answer)
+        self.assertIn("| IDD2(100M) | 8.76 | 11.83 |", answer)
         self.assertIsNone(exact_current_budget(query.replace("15 pF", "25 pF"), SQLITE_DB_PATH, docs))
         self.assertIsNone(exact_current_budget(query, SQLITE_DB_PATH, []))
+
+    def test_current_followup_keeps_missing_maximum_empty(self):
+        prior = "NSI8241N0-DSPNR，两侧供电电流，3.3 V、100 Mbps，CL=15 pF。"
+        question = resolve_followup("只降到 10 Mbps，两侧电流是多少？", [prior])
+        conditions = json.dumps({"VDD1/VDD2": "3.3 V", "data_rate": "10 Mbps", "CL": "15 pF",
+                                 "typical": "25 °C", "Ta": "-55 to 125 °C"})
+        doc = "test_Datasheet"
+        rows = [dict(param_symbol=f"IDD{side}(10M)", doc_id=doc, raw_unit="mA",
+                     test_conditions=conditions, typ_raw=1.2, max_raw=None, source_page=8)
+                for side in (1, 2)]
+        with patch("src.operating_check.resolve_variant_specs", return_value=rows):
+            answer, pages = exact_current_budget(question, SQLITE_DB_PATH, [doc])
+        self.assertEqual(pages, {8})
+        self.assertEqual(answer.count("| 1.2 | 待核对 |"), 2)
+        self.assertNotIn("100 Mbps", answer.split("本轮变更")[0])
+
+    def test_pdf_cell_mismatch_suppresses_only_unconfirmed_maximum(self):
+        from src.config import DATASHEETS_DIR
+        from src.operating_check import build_current_budget, render_current_budget
+        if not (DATASHEETS_DIR / "NSI824x_Datasheet.pdf").exists():
+            self.skipTest("需要 NSI824x 原厂手册")
+        query = "NSI8241N0-DSPNR，两侧供电电流，3.3 V，100 Mbps，15 pF。"
+        tc = {"VDD1/VDD2": "3.3 V ±10%", "Ta": "-55 to 125 °C", "CL": "15 pF",
+              "typical": "VDD1 = 3.3V, VDD2 = 3.3V, Ta = 25℃", "data_rate": "100 Mbps"}
+        rows = [dict(scope_value="NSI8241", doc_id="NSI824x_Datasheet", source_page=8,
+                     source_section="5.3. Supply Current Characteristics", raw_unit="mA",
+                     test_conditions=json.dumps(tc), param_symbol="IDD1(100M)", typ_raw=6.55, max_raw=9.825),
+                dict(scope_value="NSI8241", doc_id="NSI824x_Datasheet", source_page=8,
+                     source_section="5.3. Supply Current Characteristics", raw_unit="mA",
+                     test_conditions=json.dumps(tc), param_symbol="IDD2(100M)", typ_raw=10.85, max_raw=30.47)]
+        with patch("src.operating_check.resolve_variant_specs", return_value=rows):
+            result = build_current_budget(query, SQLITE_DB_PATH, ["NSI824x_Datasheet"])
+        self.assertFalse(result["complete"])
+        answer = render_current_budget(result)
+        self.assertNotIn("30.47", answer)
+        self.assertIn("| 10.85 | 待核对 |", answer)
+        self.assertIn("最大值与原表列不一致", answer)
+        self.assertEqual(result["rows"][0]["header_page"], 7)
+        self.assertEqual(result["rows"][0]["page"], 8)
+
+    def test_named_rail_followups_keep_independent_voltages(self):
+        from src.operating_check import build_current_budget
+        history = []
+        input_query = "NSI8241N0-DSPNR 两侧供电电流，VDD1=3.3 V，10 Mbps，CL=15 pF。"
+        for question, rails in [(input_query, {"VDD1": 3.3}), ("5 V", {"VDD1": 3.3, "VDD2": 5}),
+                                ("只改 VDD2 为 3.3 V。", {"V": 3.3}), ("VDD1 未知", {"VDD2": 3.3}),
+                                ("VDD1=5 V", {"VDD1": 5, "VDD2": 3.3}), ("速率改成 1 Mbps", {"VDD1": 5, "VDD2": 3.3})]:
+            with self.subTest(question=question):
+                resolved = resolve_followup(question, history)
+                history.append(resolved)
+                _, point = current_budget_inputs(resolved, allow_missing=True)
+                self.assertEqual({k: v for k, v in point.items() if k.startswith("V")}, rails)
+                if "V" not in rails:
+                    result = build_current_budget(resolved, SQLITE_DB_PATH, ["NSI824x_Datasheet"])
+                    self.assertFalse(result["complete"])
+                    self.assertEqual(result["rows"], [])
+
+    def test_explicit_pair_matches_both_rails_only_when_equal(self):
+        base = "NSI8241N0-DSPNR 两侧供电电流，10 Mbps，15 pF，"
+        for entry in ("VDD1/VDD2 = 3.3 V", "VDD1=VDD2=3.3 V", "VDD1=3.3 V，VDD2=3.3 V"):
+            self.assertEqual(current_budget_inputs(base + entry)[1]["V"], 3.3)
+        different = current_budget_inputs(base + "VDD1、VDD2 分别为 5 V 和 3.3 V", allow_missing=True)[1]
+        self.assertEqual((different["VDD1"], different["VDD2"]), (5, 3.3))
+        self.assertNotIn("V", different)
+        for ambiguous in ("输入侧 3.3 V", "一侧 5 V，另一侧 3.3 V"):
+            _, inputs = current_budget_inputs(base + ambiguous, allow_missing=True)
+            self.assertFalse({"VDD1", "VDD2", "V"} & inputs.keys())
+
+    def test_fourth_turn_keeps_latest_rate_when_only_load_changes(self):
+        history = ["NSI8241N0-DSPNR 两侧供电电流，3.3 V，100 Mbps，CL=15 pF。"]
+        for question in ("速率改成 10 Mbps，电流是多少？", "负载改成 17 pF，电流是多少？", "负载改回 15 pF。"):
+            history.append(resolve_followup(question, history))
+        self.assertEqual(current_budget_inputs(history[-1]),
+                         ("NSI8241N0-DSPNR", {"V": 3.3, "Mbps": 10.0, "pF": 15.0}))
 
     def test_unsolicited_whole_device_power_ranking(self):
         self.assertFalse(verify_answer("整体功耗表现更优。", SQLITE_DB_PATH, {},
@@ -61,6 +135,7 @@ class TestFAEDelivery(unittest.TestCase):
         ]
         with patch.object(st, "download_button", side_effect=capture):
             ui = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+            ui.sidebar.radio(key="user_nav_view").set_value("matrix").run()
             for parts, pins, page in cases:
                 ui.multiselect(key="user_mat_mpns").set_value(parts)
                 ui.multiselect(key="user_mat_cats").set_value(["引脚定义", "ELECTRICAL_CHAR"]).run()
@@ -79,7 +154,7 @@ class TestFAEDelivery(unittest.TestCase):
                 if page == 3:
                     for side, values in [(1, ((3.56,5.34), (3.74,5.61))),
                                          (2, ((4.26,6.68), (4.09,6.135)))]:
-                        matched = csv[csv["符号"].eq(f"IDD{side}(10M)") & csv["测试条件"].str.contains("5 V ±10%", regex=False)]
+                        matched = csv[csv["符号"].eq(f"IDD{side}(10M)") & csv["测试条件"].str.contains(r"(?<![\d.])5 V ±10%", regex=True)]
                         for mpn, (typ, maximum) in zip(parts, values):
                             self.assertEqual(matched[mpn].item(), f"typ={typ}, max={maximum} mA (P.6)")
 
@@ -102,6 +177,8 @@ class TestFAEDelivery(unittest.TestCase):
         self.assertIn("IOH ≤ 4 mA", answer)
         self.assertIn("IOL ≤ 4 mA", answer)
         self.assertNotIn("15 mA", answer)
+        levels, _ = check_pin_load(query + "请核对高电平和低电平负载条件。", SQLITE_DB_PATH, [doc])
+        self.assertEqual(levels, answer)
         out, _ = check_pin_load(query.replace("85 °C", "130 °C").replace("2 mA", "5 mA"), SQLITE_DB_PATH, [doc])
         self.assertIn("130 °C 超出", out)
         self.assertIn("超出这一电流条件", out)
@@ -191,9 +268,9 @@ class TestFAEDelivery(unittest.TestCase):
         with patch("src.retriever.query_assistant", side_effect=answer), patch("src.query_logger.append_query_log", return_value="test"), patch.dict("os.environ", {"SILICONFLOW_API_KEY":"test-only"}):
             ui = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
             for q in ("NSI6602 SOP16 的热阻", "它换成 SOW16 呢？"):
-                ui.text_area(key="user_qa_input").set_value(q)
-                ui.button(key="user_ask_btn").click().run()
+                ui.chat_input(key="user_chat_input").set_value(q).run()
                 self.assertFalse(list(ui.exception))
+            self.assertEqual(len(ui.session_state["user_chat_messages"]), 4)
             self.assertIn("NSI6602", queries[-1])
             self.assertNotIn("SOP16", queries[-1])
             self.assertTrue(any("FAE" in b.label for b in ui.get("download_button")))

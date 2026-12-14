@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>芯片 Datasheet 智能选型助手</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body class="is-empty">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="sidebar-toggle-btn" type="button" class="icon-btn" title="切换历史对话侧边栏" aria-label="切换历史对话侧边栏">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/>
+          <path d="M6 2.5V13.5" stroke="currentColor" stroke-width="1.35"/>
+        </svg>
+      </button>
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span class="brand-title">芯片选型助手</span>
+      <button id="lib-stats" type="button" class="stats-pill stats-btn" title="查看当前可查询的芯片手册目录" hidden>查看可查手册</button>
+    </div>
+    <div class="topbar-right">
+      <button id="new-chat-btn" type="button" class="ghost-btn collapsed-only-btn" title="开始新对话">+ 新对话</button>
+    </div>
+  </header>
+
+  <main id="workspace" class="workspace">
+    <aside id="history-sidebar" class="history-sidebar" aria-label="历史聊天记录">
+      <div class="sidebar-top">
+        <button id="sidebar-new-chat-btn" type="button" class="sidebar-new-btn">
+          <span aria-hidden="true">＋</span>
+          <span>新建对话</span>
+        </button>
+      </div>
+      <div id="session-list" class="session-list"></div>
+    </aside>
+
+    <section id="chat-pane" class="chat-pane">
+      <div id="hero" class="hero">
+        <h1 class="hero-title">查规格、核引脚、筛器件</h1>
+        <p class="hero-sub">直接基于原版数据手册与结构化规格库作答，点击页码即看原页</p>
+      </div>
+
+      <div id="messages" class="messages" aria-live="polite"></div>
+
+      <div id="composer-wrap" class="composer-wrap">
+        <div id="followup-point" class="followup-point" hidden></div>
+        <form id="composer-form" class="composer" autocomplete="off">
+          <textarea
+            id="query-input"
+            rows="1"
+            placeholder="输入芯片型号、封装对比或选型条件（Enter 发送，Shift+Enter 换行）"
+            aria-label="输入芯片选型问题"
+          ></textarea>
+          <button id="send-btn" type="submit" class="send-btn" aria-label="发送" title="发送"></button>
+        </form>
+        <div id="starters" class="starters"></div>
+      </div>
+    </section>
+
+    <aside id="side-panel" class="side-panel" aria-hidden="true">
+      <div class="side-header">
+        <div class="side-title-wrap">
+          <span id="side-title" class="side-title">原版数据手册</span>
+        </div>
+        <div class="side-controls">
+          <a id="side-open-new" class="side-link" href="#" target="_blank" rel="noopener" hidden>新窗口打开</a>
+          <button id="side-close-btn" type="button" class="icon-btn" title="关闭侧栏" aria-label="关闭侧栏">✕</button>
+        </div>
+      </div>
+      <div id="side-tabs" class="side-tabs" hidden></div>
+      <div id="side-body" class="side-body"></div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
